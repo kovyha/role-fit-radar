@@ -1,29 +1,50 @@
 import logging
+import re
 from collections import Counter
 
 from config import TITLE_TERMS, TITLE_BLOCKLIST
 
+# Term syntax (allowlist and blocklist):
+#   "quant"    plain        — substring anywhere ('quantitative' matches)
+#   " ai "     space-padded — whole word only ('AI Engineer', 'Head of AI, Trading'; not 'retail')
+#   "*ai*"     glob-wrapped — blocklist only: blocks when the term appears solely inside larger
+#                             words ('training', 'html'), never when it also stands alone
+# Any non-alphanumeric character counts as a word boundary, so "AI," "(AI)" "AI/ML" "Pre-Training"
+# split into words the same way as spaces do.
+
+_NON_WORD = re.compile(r"[\W_]+")
+
+
+def _forms(title: str) -> tuple[str, str]:
+    """Return (raw, words): the space-padded lowercase title, and the same with punctuation → spaces."""
+    lower = title.lower()
+    return f" {lower} ", " " + _NON_WORD.sub(" ", lower).strip() + " "
+
+
+def _contains(term: str, raw: str, words: str) -> bool:
+    # raw keeps terms containing punctuation working (e.g. "c++"); words gives punctuation-as-boundary
+    return term in raw or term in words
+
+
+def _block_reason(title: str, blocklist: frozenset) -> str | None:
+    raw, words = _forms(title)
+    for term in blocklist or frozenset():
+        if len(term) > 2 and term[0] == "*" and term[-1] == "*":
+            bare = term[1:-1]
+            if bare in words and f" {bare} " not in words:
+                embedding = next((w for w in words.split() if bare in w), bare)
+                return f"blocklist: {term} in '{embedding}'"
+        elif _contains(term, raw, words):
+            return f"blocklist: {term.strip()}"
+    return None
+
 
 def passes_local_filter(title: str, allowlist: frozenset, blocklist: frozenset) -> bool:
-    """Return True if title passes the allowlist (empty = skip check) and blocklist.
+    """Return True if title passes the allowlist (empty = skip check) and the blocklist.
 
-    Glob-wrapped terms (e.g. '*ai*') use embedded-only matching in the blocklist:
-    blocks when the term appears inside a larger word ('financial', 'html') but
-    not when it stands alone ('AI Engineer', 'ML Quant').
-    Plain terms match as substrings. Title is padded with spaces to support both.
+    See the term syntax notes at the top of this module.
     """
-    t = f" {title.lower()} "
-
-    def is_blocked(term: str) -> bool:
-        if term[0] == "*" and term[-1] == "*":
-            bare = term[1:-1]
-            return bare in t and f" {bare} " not in t
-        return term in t
-
-    return (
-        (not allowlist or any(term in t for term in allowlist))
-        and not any(is_blocked(term) for term in blocklist)
-    )
+    return explain_filter_result(title, allowlist, blocklist) is None
 
 
 def explain_filter_result(title: str, allowlist: frozenset | None, blocklist: frozenset) -> str | None:
@@ -31,22 +52,20 @@ def explain_filter_result(title: str, allowlist: frozenset | None, blocklist: fr
 
     Checks blocklist before allowlist so the more specific reason surfaces when both fail.
     """
-    t = f" {title.lower()} "
+    reason = _block_reason(title, blocklist)
+    if reason:
+        return reason
 
-    for term in (blocklist or frozenset()):
-        if term[0] == "*" and term[-1] == "*":
-            bare = term[1:-1]
-            if bare in t and f" {bare} " not in t:
-                embedding = next((w for w in title.lower().split() if bare in w and w != bare), bare)
-                return f"blocklist: {term} in '{embedding}'"
-        else:
-            if term in t:
-                return f"blocklist: {term}"
-
-    if allowlist and not any(term in t for term in allowlist):
+    raw, words = _forms(title)
+    if allowlist and not any(_contains(term, raw, words) for term in allowlist):
         return "not in allowlist"
 
     return None
+
+
+def search_keywords(terms) -> list[str]:
+    """Filter terms → keywords for a server-side search: whole-word padding stripped, sorted, de-duplicated."""
+    return sorted({t.strip() for t in terms if t.strip()})
 
 
 def _blocked_reasons(blocked: list[tuple[str, str]]) -> str:

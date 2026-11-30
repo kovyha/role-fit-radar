@@ -71,7 +71,11 @@ In `config.py`, add to the `COMPANIES` list:
 
 ```python
 # Greenhouse:
-{"name": "DeepMind", "source": "greenhouse", "board": "deepmind",
+{"name": "Anthropic", "source": "greenhouse", "board": "anthropic",
+ "local_allowlist": frozenset(), "local_blocklist": TITLE_BLOCKLIST}
+
+# Google Careers (Alphabet companies — "org" is the site's company filter, e.g. "DeepMind", "Waymo"):
+{"name": "DeepMind", "source": "google_careers", "org": "DeepMind",
  "local_allowlist": frozenset(), "local_blocklist": TITLE_BLOCKLIST}
 
 # Ashby:
@@ -94,6 +98,8 @@ In `config.py`, add to the `COMPANIES` list:
 The `"wd"` key is optional and defaults to `"wd1"`. Set it to `"wd3"` (or `"wd5"`) when the company's Workday subdomain differs — check the company's careers URL to determine which subdomain they use.
 
 The `"location_aliases"` key is an optional list of extra location strings to union with the primary `LOCATION_FILTER` when discovering Workday facet IDs. Use it when a company posts roles under a campus or district name that does not contain your primary city string (e.g. `"location_aliases": ["canary wharf"]` for a firm whose London postings appear under "Canary Wharf, 1 Churchill Place").
+
+If a source fails during a scan — wrong board slug (404), the site blocking the CI runner (403/429), a missing config key, or an unknown `"source"` type — the digest email lists it under **Source Issues** with a `[N SOURCE ISSUE(S)]` subject prefix, and the GitHub Actions run shows it as a warning annotation. This applies to every company automatically, including newly added ones.
 
 ---
 
@@ -162,6 +168,7 @@ role-fit-radar/
 │   ├── workday.py               # Workday CXS API fetcher
 │   ├── higher.py                # Goldman Sachs (higher.gs.com) GraphQL fetcher
 │   ├── oracle_hcm.py            # Oracle HCM Cloud career site fetcher
+│   ├── google_careers.py        # Google Careers (DeepMind etc.) page-embedded data fetcher
 │   ├── filters.py               # Shared title-relevance logic
 │   ├── file_mode.py             # File/URL loader for --file mode
 │   └── scraper.py               # Playwright scraper stub (future)
@@ -178,7 +185,9 @@ role-fit-radar/
 │   ├── test_workday.py
 │   ├── test_higher.py
 │   ├── test_oracle_hcm.py
+│   ├── test_google_careers.py
 │   ├── test_main_dedup.py
+│   ├── test_main_source_issues.py
 │   ├── test_sheets.py
 │   ├── test_file_mode.py
 │   └── test_reassess_failed.py

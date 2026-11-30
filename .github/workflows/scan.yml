@@ -14,7 +14,10 @@ on:
 
 jobs:
   scan:
-    runs-on: ubuntu-latest
+    # Pinned: Workday (BlackRock, Barclays, Deutsche Bank) returns 429 on the very first
+    # request from ubuntu-26.04 runners — started the day ubuntu-latest moved to 26.04
+    # (2026-11-18); every 24.04 run before that succeeded. Revisit before 24.04 is retired.
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
 
     steps:

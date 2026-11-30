@@ -3,6 +3,7 @@
 # Simpler and more reliable than the Gmail API for this use case.
 # App Password setup: Google Account → Security → 2-Step Verification → App Passwords
 
+import html as html_lib
 import os
 import smtplib
 import urllib.parse
@@ -91,7 +92,7 @@ def send_summary(jobs: list[dict], pending_companies: list[dict] | None = None, 
     if n_failed:
         subject = f"[{n_failed} ASSESS FAILED] {subject}"
     if source_issues:
-        subject = f"[eFC BLOCKED?] {subject}"
+        subject = f"[{len(source_issues)} SOURCE ISSUE(S)] {subject}"
     if pending_companies:
         subject = f"[PARTIAL] {subject}"
 
@@ -119,13 +120,14 @@ def send_summary(jobs: list[dict], pending_companies: list[dict] | None = None, 
 def _source_issues_banner_html(source_issues: list[str]) -> str:
     if not source_issues:
         return ""
-    items = "".join(f"<li>{issue}</li>" for issue in source_issues)
+    items = "".join(f"<li>{html_lib.escape(issue)}</li>" for issue in source_issues)
     return f"""
         <div style="background:#fce4ec;border:1px solid #c62828;border-radius:4px;padding:12px 16px;margin-bottom:20px;">
-            <strong style="color:#b71c1c;">Source Warning — Results May Be Incomplete</strong>
+            <strong style="color:#b71c1c;">Source Issues — Results May Be Incomplete</strong>
             <ul style="margin:8px 0 4px;padding-left:20px;">{items}</ul>
             <p style="margin:0;font-size:12px;color:#666;">
-                The CI runner was likely Cloudflare-challenged. Re-run the scan or check the source.
+                These sources logged errors or warnings during the scan, so their roles may be missing.
+                403/429 usually means the CI runner was blocked; 404 usually means the board moved.
             </p>
         </div>"""
 
@@ -305,9 +307,9 @@ def _build_plain(jobs: list[dict], pending_companies: list[dict] | None = None, 
     issues_notice = ""
     if source_issues:
         issues_notice = (
-            "\n[SOURCE WARNING — Results May Be Incomplete]\n"
+            "\n[SOURCE ISSUES — Results May Be Incomplete]\n"
             + "\n".join(f"  - {i}" for i in source_issues)
-            + "\nThe CI runner was likely Cloudflare-challenged. Re-run or check the source.\n"
+            + "\n403/429 usually means the CI runner was blocked; 404 usually means the board moved.\n"
         )
 
     failed = [j for j in jobs if j.get("assessment_failed")]

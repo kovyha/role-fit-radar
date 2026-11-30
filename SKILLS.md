@@ -37,6 +37,7 @@ Tests use `unittest.mock` to avoid real network calls — safe to run locally at
 | `sources/efinancialcareers.py` | `tests/test_efinancialcareers.py` | Playwright browser automation, keyword/location URL encoding, user-agent headers |
 | `sources/ashby.py` | `tests/test_ashby.py` | Ashby ATS API fetch, title filtering, seen-URL skip, required fields |
 | `sources/eightfold.py` | `tests/test_eightfold.py` | Eightfold pagination, title filtering, HTML stripping, content truncation |
+| `sources/google_careers.py` | `tests/test_google_careers.py` | Google Careers embedded-data extraction, pagination, location/title filtering, seen-URL skip, HTTP error |
 | `sources/file_mode.py` | `tests/test_file_mode.py` | Google Doc URL export, URL dispatch by content-type, local file loading, directory scan, error skipping |
 
 ### Adding a new source
@@ -45,7 +46,8 @@ Tests use `unittest.mock` to avoid real network calls — safe to run locally at
 2. Create `tests/test_<name>.py` with at minimum: happy path, empty result, and error/exception cases.
 3. Add a row to the table above.
 4. Add the source to `config.py` COMPANIES list and wire it into `main.py`.
-5. Update `README.md` with any new env vars or configuration.
+5. Log every failure at `logger.warning` or `logger.error` — `main.py` surfaces WARNING+ lines as "Source Issues" in the digest email; anything lower is invisible (see `CLAUDE.md`).
+6. Update `README.md` with any new env vars or configuration.
 
 ## Debugging sources locally
 

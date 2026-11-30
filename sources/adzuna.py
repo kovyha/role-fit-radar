@@ -13,7 +13,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from config import JOB_CONTENT_MAX_CHARS, REQUEST_TIMEOUT_SECS
-from sources.filters import explain_filter_result, log_filter_debug
+from sources.filters import explain_filter_result, log_filter_debug, search_keywords
 
 # Read directly from env so this module loads cleanly on configs that don't define these keys.
 _APP_ID = os.environ.get("ADZUNA_APP_ID", "")
@@ -61,7 +61,7 @@ def fetch_jobs(
     if seen_urls is None:
         seen_urls = set()
 
-    terms = search_terms or frozenset([""])
+    terms = search_keywords(search_terms) or [""]
 
     stub_pairs: list[tuple[dict, str]] = []  # (stub, api_description fallback)
     seen_in_run: set[str] = set()

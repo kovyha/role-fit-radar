@@ -13,7 +13,7 @@ from bs4 import BeautifulSoup
 from urllib.parse import quote, urljoin
 
 from config import JOB_CONTENT_MAX_CHARS, REQUEST_TIMEOUT_SECS
-from sources.filters import explain_filter_result, log_filter_debug
+from sources.filters import explain_filter_result, log_filter_debug, search_keywords
 
 logger = logging.getLogger(__name__.rsplit(".", 1)[-1])
 
@@ -54,7 +54,7 @@ def fetch_jobs(
     if seen_urls is None:
         seen_urls = set()
 
-    terms = search_terms or frozenset([""])
+    terms = search_keywords(search_terms) or [""]
 
     stubs: list[dict] = []
     seen_in_run: set[str] = set()

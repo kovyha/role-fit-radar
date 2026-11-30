@@ -14,7 +14,7 @@ from config import (
     PLAYWRIGHT_PAGE_TIMEOUT_MS, PLAYWRIGHT_SELECTOR_TIMEOUT_MS, PLAYWRIGHT_FALLBACK_WAIT_MS,
     TITLE_TERMS, TITLE_BLOCKLIST,
 )
-from sources.filters import passes_local_filter, explain_filter_result, log_filter_debug
+from sources.filters import passes_local_filter, explain_filter_result, log_filter_debug, search_keywords
 
 logger = logging.getLogger(__name__.rsplit(".", 1)[-1])
 
@@ -82,7 +82,8 @@ async def _fetch_jobs_async(
       Phase 1: collect all job stubs across every search term (title, url, company, location)
       Phase 2: fetch descriptions only for URLs not already in the Google Sheet
     """
-    logger.info(f"Searching {len(search_terms)} term(s): {', '.join(sorted(search_terms))}")
+    search_terms = search_keywords(search_terms)  # strip whole-word padding (" ai " → "ai")
+    logger.info(f"Searching {len(search_terms)} term(s): {', '.join(search_terms)}")
 
     stubs = []
     seen_in_run: set[str] = set()

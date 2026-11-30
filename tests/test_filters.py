@@ -1,4 +1,6 @@
-from sources.filters import passes_local_filter
+import pytest
+
+from sources.filters import explain_filter_result, passes_local_filter, search_keywords
 
 
 # ---------------------------------------------------------------------------
@@ -172,3 +174,108 @@ class TestCombined:
             allow(["quant"]),
             block(["*ai*"]),
         ) is False
+
+
+# ---------------------------------------------------------------------------
+# Whole-word (space-padded) terms and punctuation as a word boundary
+# ---------------------------------------------------------------------------
+
+class TestWholeWordAllowlist:
+    @pytest.mark.parametrize("title", [
+        "AI Engineer",
+        "Head of AI",
+        "Head of AI, Trading",                                  # comma after the word
+        "Rates Trading Artificial Intelligence (AI) Specialist",  # brackets
+        "AI/ML Engineer",                                       # slash
+        "Gen-AI Platform Lead",                                 # hyphen
+    ])
+    def test_matches_standalone_word_despite_punctuation(self, title):
+        assert passes_local_filter(title, allow([" ai "]), block([])) is True
+
+    @pytest.mark.parametrize("title", [
+        "Retail Banking Manager", "Training Coordinator", "Email Operations Lead", "GenAI Engineer",
+    ])
+    def test_does_not_match_inside_a_word(self, title):
+        assert passes_local_filter(title, allow([" ai "]), block([])) is False
+
+
+class TestWholeWordBlocklist:
+    @pytest.mark.parametrize("title", ["Quant Intern", "Intern, London", "Summer Intern (Trading)"])
+    def test_blocks_the_word(self, title):
+        assert passes_local_filter(title, allow([]), block([" intern "])) is False
+
+    @pytest.mark.parametrize("title", [
+        "Internal Crossing Algo Developer",
+        "Applied AI Engineer, Government, International",
+    ])
+    def test_does_not_block_longer_words(self, title):
+        assert passes_local_filter(title, allow([]), block([" intern ", " interns ", "internship"])) is True
+
+    def test_plural_and_internship_need_their_own_terms(self):
+        terms = block([" intern ", " interns ", "internship"])
+        assert passes_local_filter("Trading Interns", allow([]), terms) is False
+        assert passes_local_filter("Internship Programme", allow([]), terms) is False
+
+    def test_reason_shows_term_without_padding(self):
+        assert explain_filter_result("Quant Intern", allow([]), block([" intern "])) == "blocklist: intern"
+
+
+class TestPunctuationBoundaries:
+    @pytest.mark.parametrize("title", ["Head of AI, Trading", "AI/ML Engineer", "(AI) Specialist", "AI-first Developer"])
+    def test_glob_treats_punctuation_as_word_boundary(self, title):
+        """'*ai*' must not treat 'AI,' '(AI)' 'AI/ML' as an embedded occurrence."""
+        assert passes_local_filter(title, allow([]), block(["*ai*"])) is True
+
+    def test_glob_still_blocks_hyphenated_embedded_word(self):
+        assert explain_filter_result("Robotics Pre-Training", allow([]), block(["*ai*"])) == "blocklist: *ai* in 'training'"
+
+    def test_plain_multiword_term_matches_across_hyphen(self):
+        assert passes_local_filter("Prop-Trading Developer", allow(["prop trad"]), block([])) is True
+        assert passes_local_filter("High-Frequency Engineer", allow(["high frequency"]), block([])) is True
+
+    def test_plain_term_containing_punctuation_still_matches(self):
+        assert passes_local_filter("C++ Developer", allow(["c++"]), block([])) is True
+
+    def test_non_ascii_letters_are_not_boundaries(self):
+        assert passes_local_filter("Engineer, Zürich", allow([" zürich "]), block([])) is True
+
+
+class TestSearchKeywords:
+    def test_strips_padding_dedupes_and_sorts(self):
+        assert search_keywords(frozenset({" ai ", "ai", "quant", " ml "})) == ["ai", "ml", "quant"]
+
+    def test_drops_blank_terms(self):
+        assert search_keywords(frozenset({"  ", "quant"})) == ["quant"]
+
+
+# ---------------------------------------------------------------------------
+# Configured profile — live titles that were wrongly blocked before whole-word
+# matching. Guards config.py's TITLE_TERMS / TITLE_BLOCKLIST against regressions.
+# ---------------------------------------------------------------------------
+
+class TestConfiguredProfile:
+    @pytest.mark.parametrize("title", [
+        "Research Engineer, Pretraining",                                       # Anthropic
+        "Researcher, Training - London",                                        # OpenAI
+        "Applied AI Engineer, Government, International",                       # OpenAI
+        "Research Scientist, Robotics Pre-Training and Data Quality, DeepMind",  # DeepMind
+    ])
+    def test_ai_lab_titles_pass(self, title):
+        from config import TITLE_BLOCKLIST
+        assert passes_local_filter(title, frozenset(), TITLE_BLOCKLIST) is True
+
+    @pytest.mark.parametrize("title", [
+        "Rates Trading Artificial Intelligence (AI) Specialist",  # Deutsche Bank
+        "Head of AI, Electronic Trading",
+        "Internal Crossing Algo Developer",
+    ])
+    def test_finance_titles_pass(self, title):
+        from config import TITLE_TERMS, TITLE_BLOCKLIST
+        assert passes_local_filter(title, TITLE_TERMS, TITLE_BLOCKLIST) is True
+
+    @pytest.mark.parametrize("title", [
+        "Retail Banking Manager", "HTML Developer", "Training Coordinator", "Algo Trading Intern",
+    ])
+    def test_finance_noise_still_rejected(self, title):
+        from config import TITLE_TERMS, TITLE_BLOCKLIST
+        assert passes_local_filter(title, TITLE_TERMS, TITLE_BLOCKLIST) is False

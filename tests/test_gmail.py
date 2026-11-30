@@ -139,6 +139,45 @@ class TestFailedAssessments:
         assert "ASSESS FAILED" not in _sent_subject(mock_smtp)
 
 
+class TestSourceIssues:
+    ISSUES = [
+        "DeepMind: Failed to fetch https://boards-api.greenhouse.io/v1/boards/deepmind/jobs: 404 Not Found",
+        "BlackRock: Failed to discover location facets: 429 <Response [429]>",
+    ]
+
+    def test_html_banner_lists_each_issue(self):
+        html = _build_html([], source_issues=self.ISSUES)
+        assert "Source Issues — Results May Be Incomplete" in html
+        assert "DeepMind: Failed to fetch" in html
+        assert "BlackRock: Failed to discover" in html
+
+    def test_html_banner_escapes_markup(self):
+        html = _build_html([], source_issues=self.ISSUES)
+        assert "&lt;Response [429]&gt;" in html
+        assert "<Response [429]>" not in html
+
+    def test_html_no_banner_without_issues(self):
+        assert "Source Issues" not in _build_html([_OK_JOB])
+
+    def test_plain_lists_each_issue(self):
+        plain = _build_plain([], source_issues=self.ISSUES)
+        assert "[SOURCE ISSUES — Results May Be Incomplete]" in plain
+        assert f"  - {self.ISSUES[0]}" in plain
+        assert f"  - {self.ISSUES[1]}" in plain
+
+    @patch("gmail.smtplib.SMTP_SSL")
+    def test_subject_flags_issue_count(self, mock_smtp, monkeypatch):
+        monkeypatch.setenv("GMAIL_APP_PASSWORD", "x")
+        send_summary([_OK_JOB], source_issues=self.ISSUES)
+        assert _sent_subject(mock_smtp).startswith("[2 SOURCE ISSUE(S)] ")
+
+    @patch("gmail.smtplib.SMTP_SSL")
+    def test_subject_unflagged_without_issues(self, mock_smtp, monkeypatch):
+        monkeypatch.setenv("GMAIL_APP_PASSWORD", "x")
+        send_summary([_OK_JOB])
+        assert "SOURCE ISSUE" not in _sent_subject(mock_smtp)
+
+
 class TestRoleSummary:
     SUMMARY = "Builds low-latency FX execution algos in C++ for the e-trading desk."
 

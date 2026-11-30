@@ -15,18 +15,23 @@ Scan pipeline: `main.py` orchestrates sources → assessor → sheets → email.
 3. Respect `seen_urls`: skip URL-fetch and content-fetch for any URL already in the set.
 4. Register the source in `main.py` dispatch and add an entry to `COMPANIES` in `config.py`.
 5. Add tests covering: location match, title filter pass, title filter reject (irrelevant), title filter reject (blocklist), seen-URL skip, HTTP error, and required fields.
+6. **Log every failure at `logger.warning` or `logger.error`, never `info`/`debug` or a bare `except: pass`.** `main.py` collects every WARNING+ record emitted during a fetch (any logger name) and lists it under "Source Issues" in the digest email (subject prefix `[N SOURCE ISSUE(S)]`) and as a GitHub Actions annotation. No per-source registration is needed — but a failure logged below WARNING is invisible. Conversely, don't log routine outcomes (e.g. "0 new") at WARNING.
 
 ## Title filtering
 
 `TITLE_TERMS` (allowlist) and `TITLE_BLOCKLIST` (denylist) in `config.py` are the canonical filter lists. Each company entry in `COMPANIES` declares `local_allowlist` and `local_blocklist`; `main.py` passes these to `fetch_jobs(..., allowlist=..., blocklist=...)`. Sources call `passes_local_filter(title, allowlist, blocklist)` from `sources/filters.py`.
 
-- **Broad-fetch sources** (Greenhouse, Ashby, Workday, Eightfold): set `local_allowlist=TITLE_TERMS` to filter titles locally after fetching all company jobs. For Eightfold boards protected by PCSX auth (e.g. Citi), also set `"use_playwright": True` — this makes the source navigate the careers page first to establish a browser session before making API calls.
-- **Keyword-search sources** (eFC): set `local_allowlist=frozenset()` — the server-side search already uses `search_terms=TITLE_TERMS`, so only the blocklist adds value locally.
-- **AI firms** (Anthropic, DeepMind, OpenAI): set `local_allowlist=frozenset()` to receive all roles — job titles at AI companies don't match the finance-oriented `TITLE_TERMS`.
+- **Broad-fetch sources** (Greenhouse, Ashby, Workday, Eightfold, Google Careers): set `local_allowlist=TITLE_TERMS` to filter titles locally after fetching all company jobs. For Eightfold boards protected by PCSX auth (e.g. Citi), also set `"use_playwright": True` — this makes the source navigate the careers page first to establish a browser session before making API calls.
+- **Keyword-search sources** (eFC): set `search_terms=TITLE_TERMS` **and** `local_allowlist=TITLE_TERMS` — the site's search is fuzzy (searching "ai" returns 'retail', 'training'…), so the local whole-word check is what keeps results precise. Keyword-search sources must pass search terms through `search_keywords()` from `sources.filters`, which strips whole-word padding (`" ai "` → `"ai"`) before it reaches a URL or API.
+- **AI firms** (Anthropic, DeepMind, OpenAI): set `local_allowlist=frozenset()` to receive all roles — job titles at AI companies don't match the finance-oriented `TITLE_TERMS`. Don't add blocklist terms that fire on AI vocabulary ('training', 'GenAI', 'MLOps'); per the user's profile, AI roles go to the assessor.
 
-### Blocklist term syntax
+### Term syntax (allowlist and blocklist)
 
-Plain terms (e.g. `"junior"`) match as substrings anywhere in the title. Glob-wrapped terms (e.g. `"*ai*"`) use **embedded-only** matching: the term is blocked only when it appears *inside* a larger word (e.g. `"retail"`, `"training"`), not when it stands alone as a word (e.g. `"AI Engineer"`, `"Head of AI"`). Use glob-wrapped terms when a short abbreviation like `ai` or `ml` would cause false positives against unrelated titles.
+Any non-alphanumeric character in a title counts as a word boundary, so `AI,` `(AI)` `AI/ML` `Pre-Training` split into words exactly as spaces do.
+
+- **Plain** (`"quant"`): substring anywhere — `"quant"` matches "Quantitative".
+- **Space-padded** (`" ai "`): whole word only — matches "Head of AI, Trading", not "Retail" / "Training" / "GenAI". Use this for short acronyms (`" ai "`, `" ml "`) and for words that are prefixes of unrelated words (`" intern "` so "Internal" / "International" pass; list `" interns "` / `"internship"` separately).
+- **Glob-wrapped** (`"*ai*"`, blocklist only): blocks when the term appears solely *inside* larger words. Prefer whole-word allowlist terms instead: a glob also blocks titles that matched the allowlist for an unrelated reason (e.g. `"*ai*"` blocks "Retail FX Trading Developer") and every AI-lab title mentioning "training".
 
 Update `TITLE_TERMS` and `TITLE_BLOCKLIST` in `config.py` when the target role profile changes.
 

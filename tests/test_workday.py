@@ -158,6 +158,18 @@ class TestFetchJobs:
 
         assert jobs == []
 
+    def test_discovery_error_not_misreported_as_no_location_match(self, caplog):
+        """A 429 during facet discovery logs the real error only, not 'No location facets matched'."""
+        import requests
+        err = requests.HTTPError("429 Client Error: Too Many Requests")
+        with caplog.at_level("WARNING"), patch("requests.post", side_effect=err):
+            jobs = fetch_jobs("blackrock", "BlackRock_Professional", "London")
+
+        assert jobs == []
+        messages = [r.getMessage() for r in caplog.records]
+        assert any("429" in m for m in messages)
+        assert not any("No location facets matched" in m for m in messages)
+
     def test_pagination(self):
         page1_postings = [_posting(f"Algo Trader {i}", f"/job/London/Role_{i}") for i in range(20)]
         page2_postings = [_posting(f"Algo Trader {i}", f"/job/London/Role_{i}") for i in range(20, 25)]
@@ -303,13 +315,13 @@ class TestDiscoverLocationIds:
         assert facet_key == ""
         assert ids == []
 
-    def test_http_error_returns_empty(self):
+    def test_http_error_returns_none(self):
+        """A failed request returns None (not an empty match) so callers can tell them apart."""
         import requests
         with patch("requests.post", side_effect=requests.RequestException("timeout")):
-            facet_key, ids = _discover_location_ids("https://example.com/jobs", "London")
+            result = _discover_location_ids("https://example.com/jobs", "London")
 
-        assert facet_key == ""
-        assert ids == []
+        assert result is None
 
 
 class TestFetchContent:

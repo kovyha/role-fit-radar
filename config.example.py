@@ -10,8 +10,13 @@ import os
 # ── Title filter lists ────────────────────────────────────────────────────────
 # Lowercase substrings checked against each job's title.
 # A title must match at least one allowlist term and no blocklist entry to pass.
+# Term syntax (both lists) — punctuation counts as a word boundary:
+#   "quant"  plain        — substring anywhere ('Quantitative Developer' matches)
+#   " ai "   space-padded — whole word only ('Head of AI, Trading' matches; 'Retail', 'Training' don't).
+#                           Use for short acronyms. Search sources strip the padding before searching.
 TITLE_TERMS = frozenset([
     "term1", "term2", "term3",
+    " ai ",  # example: whole-word acronym
 ])
 
 # Optional secondary allowlist for small, curated company boards where generic
@@ -22,15 +27,15 @@ TECH_TERMS = frozenset([
 ])
 
 # Titles containing any of these are rejected even if they match an allowlist.
-# Plain terms match as substrings anywhere in the title (e.g. "junior" blocks "Junior Developer").
-# Glob-wrapped terms (e.g. "*term4*") use embedded-only matching: blocked only when the term
-# appears inside a larger word (e.g. "financial"), not when it stands alone (e.g. "Term4 Engineer").
-# Use glob-wrapping for short acronyms that would otherwise cause false positives.
+# Same syntax as TITLE_TERMS, plus glob-wrapped terms (e.g. "*term4*"): blocked only when the
+# term appears solely inside larger words ('unterm4ed'), not when it stands alone ('Term4 Engineer').
+# Prefer whole-word allowlist terms over globs — a glob also blocks titles that matched the
+# allowlist for an unrelated reason (e.g. "*ai*" blocks 'Retail FX Trading Developer').
 TITLE_BLOCKLIST = frozenset([
     "recruiter",
     "relocation",
     "junior",
-    "intern",
+    " intern ", " interns ", "internship",  # whole-word: 'Internal' / 'International' still pass
     "graduate",
     "*term4*",  # example: blocks 'unterm4ed' but not 'Term4 Engineer'
 ])
@@ -47,8 +52,9 @@ TITLE_BLOCKLIST = frozenset([
 # For companies where all roles are in scope (e.g. AI firms), set
 # local_allowlist=frozenset() to skip the allowlist check entirely.
 #
-# eFinancialCareers uses search_terms for server-side keyword search; set
-# local_allowlist=frozenset() since the server already filters by search_terms.
+# eFinancialCareers uses search_terms for server-side keyword search. Also set
+# local_allowlist=TITLE_TERMS: the site's search is fuzzy (searching "ai" returns titles
+# containing 'retail', 'training', ...), so the whole-word allowlist does the precise check.
 
 COMPANIES = [
     # Greenhouse (broad-fetch, domain-filtered):
@@ -65,6 +71,11 @@ COMPANIES = [
 
     # Ashby:
     # {"name": "Acme Corp", "source": "ashby", "org": "acmecorp",
+    #  "local_allowlist": frozenset(), "local_blocklist": TITLE_BLOCKLIST},
+
+    # Google Careers (Alphabet companies — "org" is the site's company filter value,
+    #  e.g. "DeepMind", "Google", "Waymo"):
+    # {"name": "DeepMind", "source": "google_careers", "org": "DeepMind",
     #  "local_allowlist": frozenset(), "local_blocklist": TITLE_BLOCKLIST},
 
     # Eightfold (standard — no browser session needed):
@@ -103,7 +114,7 @@ COMPANIES = [
         "name": "eFinancialCareers",
         "source": "efinancialcareers",
         "search_terms": TITLE_TERMS,
-        "local_allowlist": frozenset(),
+        "local_allowlist": TITLE_TERMS,
         "local_blocklist": TITLE_BLOCKLIST,
     },
 ]

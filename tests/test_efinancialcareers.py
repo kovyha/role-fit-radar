@@ -121,6 +121,7 @@ class TestFetchJobsAsync:
             mock_page.query_selector_all.return_value = []
 
             from sources.efinancialcareers import _fetch_jobs_async
+            from sources.filters import search_keywords
             from config import TITLE_TERMS
             await _fetch_jobs_async("London", set())
 
@@ -128,10 +129,27 @@ class TestFetchJobsAsync:
             # Keyword must appear in the URL path segment, not as a ?keyword= param
             assert "?keyword=" not in first_url
             assert "/jobs/" in first_url
-            # q= param must contain a URL-encoded term from TITLE_TERMS
-            assert any(f"q={term.replace(' ', '%20')}" in first_url for term in TITLE_TERMS)
+            # q= param must contain a URL-encoded search keyword (whole-word padding stripped)
+            assert any(f"q={kw.replace(' ', '%20')}" in first_url for kw in search_keywords(TITLE_TERMS))
             # Pagination starts at page 1
             assert "page=1" in first_url
+
+    @pytest.mark.asyncio
+    async def test_whole_word_padding_stripped_from_search(self):
+        """A space-padded filter term (' ai ') is searched as 'ai' — never as '-ai-' or '%20ai%20'."""
+        with patch('sources.efinancialcareers.async_playwright') as mock_pw:
+            mock_browser, mock_context, mock_page = _make_browser_mock()
+            mock_p = AsyncMock()
+            mock_pw.return_value.__aenter__.return_value = mock_p
+            mock_p.chromium.launch.return_value = mock_browser
+            mock_page.query_selector_all.return_value = []
+
+            from sources.efinancialcareers import _fetch_jobs_async
+            await _fetch_jobs_async("London", set(), frozenset({" ai "}))
+
+            url = mock_page.goto.call_args_list[0][0][0]
+            assert "/ai/" in url and "q=ai&" in url
+            assert "%20" not in url.split("&location")[0]
 
     @pytest.mark.asyncio
     async def test_fetch_jobs_location_in_url(self):

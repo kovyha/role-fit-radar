@@ -21,6 +21,7 @@ import logging
 import os
 import signal
 import time
+from collections import Counter
 from pathlib import Path
 
 from config import COMPANIES, LOCATION_FILTER, JOB_CONTENT_MAX_CHARS
@@ -36,6 +37,7 @@ from sources.oracle_hcm import fetch_jobs as oracle_hcm_fetch
 from sources.wfh_hub import fetch_jobs as wfh_hub_fetch
 from sources.adzuna import fetch_jobs as adzuna_fetch
 from sources.tes import fetch_jobs as tes_fetch
+from sources.google_careers import fetch_jobs as google_careers_fetch
 from sheets import get_seen_urls, get_seen_title_company_keys, get_profile, append_jobs
 from assessor import assess_fit
 from gmail import send_summary
@@ -74,10 +76,50 @@ class _BlockingSafeHandler(logging.StreamHandler):
                 fcntl.fcntl(fd, fcntl.F_SETFL, flags)
 
 
+_MAX_ISSUES_PER_SOURCE = 5  # distinct messages listed per source before collapsing the rest
+
+
+class _SourceIssueCollector(logging.Handler):
+    """Records every WARNING+ log line emitted while a source is being fetched.
+
+    Sources catch their own HTTP errors, log them, and return [] — so on its own a
+    404 or 429 is indistinguishable from "no new roles". Capture is keyed off the
+    _current_company contextvar rather than any per-source logic, so every source
+    (including ones added later) is covered as long as it logs failures at
+    WARNING or above.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self._by_company: dict[str, list[str]] = {}
+
+    def emit(self, record: logging.LogRecord) -> None:
+        company = _current_company.get()
+        if not company:
+            return
+        try:
+            self._by_company.setdefault(company, []).append(record.getMessage())
+        except Exception:
+            self.handleError(record)
+
+    def drain(self, company: str) -> list[str]:
+        """Return and clear this company's issues, one line per distinct message."""
+        counts = Counter(self._by_company.pop(company, []))  # keeps first-seen order
+        lines = [f"{company}: {msg}" + (f" (×{n})" if n > 1 else "") for msg, n in counts.items()]
+        if len(lines) > _MAX_ISSUES_PER_SOURCE:
+            extra = len(lines) - _MAX_ISSUES_PER_SOURCE
+            lines = lines[:_MAX_ISSUES_PER_SOURCE] + [f"{company}: …and {extra} more issue(s) — see the run log"]
+        return lines
+
+
 _handler = _BlockingSafeHandler()
 _handler.addFilter(_CompanyFilter())
 _handler.setFormatter(logging.Formatter("%(asctime)s [%(name)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
 logging.basicConfig(handlers=[_handler], level=logging.INFO)
+# Attached directly rather than via basicConfig, which is a no-op if the root
+# logger already has handlers — the collector must be live regardless.
+_issue_collector = _SourceIssueCollector()
+logging.getLogger().addHandler(_issue_collector)
 logger = logging.getLogger("main")
 
 
@@ -87,8 +129,24 @@ class _ScanTimeout(BaseException):
         self.pending = pending
 
 
+def _emit_gha_annotations(source_issues: list[str]) -> None:
+    """Surface source issues as warnings on the GitHub Actions run summary page.
+
+    No-op outside Actions. Workflow-command values must escape %, CR and LF.
+    """
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    for issue in source_issues:
+        escaped = issue.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::warning title=Source issue::{escaped}", flush=True)
+
+
 def _write_and_notify(all_new_jobs: list[dict], pending_companies: list[dict], source_issues: list[str] | None = None) -> None:
     """Write collected jobs to Sheets and send the summary email."""
+    if source_issues:
+        logger.warning(f"{len(source_issues)} source issue(s) — flagged in the summary email")
+        _emit_gha_annotations(source_issues)
+
     if pending_companies:
         logger.warning(
             f"Time limit reached — {len(pending_companies)} source(s) not scanned: "
@@ -116,6 +174,9 @@ def _fetch_with_company_context(company: dict, seen_urls: set, allowlist, blockl
     Sets _current_company before the fetch so every log line emitted during the
     call reads [source/company_name] instead of [source]. The contextvar is reset
     on return so stale company names don't leak into unrelated log lines.
+
+    Any WARNING+ line logged during the fetch (including an exception escaping the
+    source) is appended to source_issues so it reaches the summary email.
 
     Returns None for unknown source types (caller handles the skip).
     """
@@ -146,14 +207,17 @@ def _fetch_with_company_context(company: dict, seen_urls: set, allowlist, blockl
             return adzuna_fetch(LOCATION_FILTER, seen_urls=seen_urls, search_terms=company.get("search_terms", frozenset()), allowlist=allowlist, blocklist=blocklist)
         elif source == "tes":
             return tes_fetch(LOCATION_FILTER, seen_urls=seen_urls, search_terms=company.get("search_terms", frozenset()), allowlist=allowlist, blocklist=blocklist)
+        elif source == "google_careers":
+            return google_careers_fetch(company["org"], LOCATION_FILTER, seen_urls=seen_urls, allowlist=allowlist, blocklist=blocklist)
+        logger.warning(f"Unknown source '{source}' — not scanned")
         return None
     except Exception as e:
-        msg = f"{company['name']}: {e}"
-        logger.error(msg)
-        if source_issues is not None:
-            source_issues.append(msg)
+        logger.error(f"Fetch failed: {type(e).__name__}: {e}")
         return []
     finally:
+        issues = _issue_collector.drain(company["name"])
+        if source_issues is not None:
+            source_issues.extend(issues)
         _current_company.reset(token)
 
 
@@ -197,8 +261,7 @@ def main():
 
             t0 = time.monotonic()
             jobs = _fetch_with_company_context(company, seen_urls, allowlist, blocklist, source_issues)
-            if jobs is None:
-                logger.warning(f"Unknown source '{company['source']}' for {company['name']} — skipping")
+            if jobs is None:  # unknown source type — already logged and flagged as an issue
                 _source_idx[0] = i + 1
                 continue
 
@@ -209,7 +272,7 @@ def main():
             # Step 5: Assess each new role
             assess_total = len(new_jobs)
             for assess_idx, job in enumerate(new_jobs, 1):
-                if company["source"] in ("greenhouse", "ashby", "eightfold", "workday", "higher", "oracle_hcm"):
+                if company["source"] in ("greenhouse", "ashby", "eightfold", "workday", "higher", "oracle_hcm", "google_careers"):
                     job["company"] = company["name"]
                 title_key = f"{job.get('title', '').lower()}|{job.get('company', '').lower()}"
                 current_source = company["source"]

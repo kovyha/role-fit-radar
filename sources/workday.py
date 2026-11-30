@@ -57,7 +57,10 @@ def fetch_jobs(tenant: str, board: str, location_filter: str, seen_urls: set | N
     canonical_base = f"https://{tenant}.{wd}.myworkdayjobs.com/{board}"
 
     # Phase 1: discover location facet key + IDs then collect stubs
-    location_facet_key, location_ids = _discover_location_ids(jobs_url, location_filter, location_aliases)
+    discovered = _discover_location_ids(jobs_url, location_filter, location_aliases)
+    if discovered is None:
+        return []  # request failed — already logged; don't also report it as "no location match"
+    location_facet_key, location_ids = discovered
     if not location_ids:
         logger.warning(f"No location facets matched '{location_filter}' for {tenant}/{board}")
         return []
@@ -91,8 +94,11 @@ def fetch_jobs(tenant: str, board: str, location_filter: str, seen_urls: set | N
     return results
 
 
-def _discover_location_ids(jobs_url: str, location_filter: str, location_aliases: list[str] | None = None) -> tuple[str, list[str]]:
+def _discover_location_ids(jobs_url: str, location_filter: str, location_aliases: list[str] | None = None) -> tuple[str, list[str]] | None:
     """POST with limit=1 to get location facets; return (facet_key, [matching_ids]).
+
+    Returns None if the request itself fails (logged here), so the caller can tell
+    a blocked/erroring board apart from one with no matching location.
 
     Handles two Workday facet structures:
     - Nested (BlackRock, Barclays): locationMainGroup → values[].facetParameter="locations" → values[].{id, descriptor}
@@ -111,7 +117,7 @@ def _discover_location_ids(jobs_url: str, location_filter: str, location_aliases
         resp.raise_for_status()
     except requests.RequestException as e:
         logger.error(f"Failed to discover location facets: {e}")
-        return ("", [])
+        return None
 
     needles = {location_filter.lower()} | {a.lower() for a in (location_aliases or [])}
 
