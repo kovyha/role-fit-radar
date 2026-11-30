@@ -1,8 +1,9 @@
 # sources/workday.py
 # Fetches jobs from a Workday job board via its undocumented but stable CXS API.
 # No authentication required. Two-phase: paginated list POST for stubs, GET per
-# job for descriptions. Cloudflare is present — a User-Agent header is required
-# and detail calls are paced at 1 s apart.
+# job for descriptions. Cloudflare is present — a User-Agent header is required,
+# detail calls are paced at 1 s apart, and requests go through _http (see
+# _WorkdayTLSAdapter) to avoid a TLS fingerprint Cloudflare blocks.
 #
 # Hard constraint: Workday's limit param is capped at 20. Higher values silently
 # return null total and an empty jobPostings array.
@@ -15,6 +16,8 @@ import logging
 import time
 import requests
 from bs4 import BeautifulSoup
+from requests.adapters import HTTPAdapter
+from urllib3.util.ssl_ import create_urllib3_context
 from config import JOB_CONTENT_MAX_CHARS, REQUEST_TIMEOUT_SECS, TITLE_TERMS, TITLE_BLOCKLIST
 from sources.filters import passes_local_filter, explain_filter_result, log_filter_debug
 
@@ -28,6 +31,33 @@ _HEADERS = {
 }
 
 _PAGE_SIZE = 20  # Workday hard-caps at 20; any higher returns null total + empty results
+
+
+class _WorkdayTLSAdapter(HTTPAdapter):
+    """urllib3's TLS settings minus post-handshake client-cert auth.
+
+    Workday's Cloudflare answers 429 to every request whose TLS ClientHello has
+    urllib3's default combination — session tickets off AND post-handshake auth on —
+    when built by OpenSSL 3.5 (ubuntu-26.04 runners, from 2026-11-18). Flipping either
+    setting gets 200. Post-handshake auth is only used for client certificates, which
+    we never send, so turning it off changes nothing else. The User-Agent is irrelevant.
+    """
+
+    def init_poolmanager(self, *args, **kwargs):
+        ctx = create_urllib3_context()
+        ctx.post_handshake_auth = False
+        kwargs["ssl_context"] = ctx
+        super().init_poolmanager(*args, **kwargs)
+
+
+def _make_session() -> requests.Session:
+    session = requests.Session()
+    session.mount("https://", _WorkdayTLSAdapter())
+    session.headers.update(_HEADERS)
+    return session
+
+
+_http = _make_session()
 
 
 def fetch_jobs(tenant: str, board: str, location_filter: str, seen_urls: set | None = None, *, wd: str = "wd1", allowlist: frozenset = TITLE_TERMS, blocklist: frozenset = TITLE_BLOCKLIST, location_aliases: list[str] | None = None) -> list[dict]:
@@ -108,10 +138,9 @@ def _discover_location_ids(jobs_url: str, location_filter: str, location_aliases
     name (e.g. "Canary Wharf, 1 Churchill Place") are still included.
     """
     try:
-        resp = requests.post(
+        resp = _http.post(
             jobs_url,
             json={"limit": 1, "offset": 0, "appliedFacets": {}},
-            headers=_HEADERS,
             timeout=REQUEST_TIMEOUT_SECS,
         )
         resp.raise_for_status()
@@ -153,7 +182,7 @@ def _fetch_stubs(jobs_url: str, location_facet_key: str, location_ids: list[str]
 
     while True:
         try:
-            resp = requests.post(
+            resp = _http.post(
                 jobs_url,
                 json={
                     "limit": _PAGE_SIZE,
@@ -161,7 +190,6 @@ def _fetch_stubs(jobs_url: str, location_facet_key: str, location_ids: list[str]
                     "searchText": "",
                     "appliedFacets": {location_facet_key: location_ids},
                 },
-                headers=_HEADERS,
                 timeout=REQUEST_TIMEOUT_SECS,
             )
             resp.raise_for_status()
@@ -194,7 +222,7 @@ def _fetch_content(api_base: str, external_path: str) -> str:
     """GET the job detail page and return the cleaned description."""
     url = f"{api_base}{external_path}"
     try:
-        resp = requests.get(url, headers=_HEADERS, timeout=REQUEST_TIMEOUT_SECS)
+        resp = _http.get(url, timeout=REQUEST_TIMEOUT_SECS)
         resp.raise_for_status()
         raw = resp.json().get("jobPostingInfo", {}).get("jobDescription", "") or ""
         return _strip_html(raw)[:JOB_CONTENT_MAX_CHARS]

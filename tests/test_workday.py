@@ -1,5 +1,6 @@
+import ssl
 from unittest.mock import patch, MagicMock
-from sources.workday import fetch_jobs, _discover_location_ids, _fetch_content, _strip_html
+from sources.workday import fetch_jobs, _discover_location_ids, _fetch_content, _strip_html, _http, _WorkdayTLSAdapter
 
 
 _LONDON_ID_A = "131d7f8fcf9f01c8d6145e57f75064cd"
@@ -73,8 +74,8 @@ class TestFetchJobs:
         stubs = _stubs_page([posting], total=1)
         detail = _get_mock("<p>Build trading systems.</p>")
 
-        with patch("requests.post", side_effect=[discovery, stubs]), \
-             patch("requests.get", return_value=detail), \
+        with patch("sources.workday._http.post", side_effect=[discovery, stubs]), \
+             patch("sources.workday._http.get", return_value=detail), \
              patch("sources.workday.time.sleep"):
             jobs = fetch_jobs("blackrock", "BlackRock_Professional", "London")
 
@@ -90,8 +91,8 @@ class TestFetchJobs:
         stubs = _stubs_page([posting], total=1)
         detail = _get_mock("Algo role.")
 
-        with patch("requests.post", side_effect=[discovery, stubs]), \
-             patch("requests.get", return_value=detail), \
+        with patch("sources.workday._http.post", side_effect=[discovery, stubs]), \
+             patch("sources.workday._http.get", return_value=detail), \
              patch("sources.workday.time.sleep"):
             jobs = fetch_jobs("barclays", "External_Career_Site_Barclays", "London", wd="wd3")
 
@@ -103,8 +104,8 @@ class TestFetchJobs:
         discovery = _post_mock(_FACETS_RESPONSE)
         stubs = _stubs_page([posting], total=1)
 
-        with patch("requests.post", side_effect=[discovery, stubs]), \
-             patch("requests.get") as mock_get, \
+        with patch("sources.workday._http.post", side_effect=[discovery, stubs]), \
+             patch("sources.workday._http.get") as mock_get, \
              patch("sources.workday.time.sleep"):
             jobs = fetch_jobs("blackrock", "BlackRock_Professional", "London")
 
@@ -117,8 +118,8 @@ class TestFetchJobs:
         discovery = _post_mock(_FACETS_RESPONSE)
         stubs = _stubs_page([posting], total=1)
 
-        with patch("requests.post", side_effect=[discovery, stubs]), \
-             patch("requests.get") as mock_get, \
+        with patch("sources.workday._http.post", side_effect=[discovery, stubs]), \
+             patch("sources.workday._http.get") as mock_get, \
              patch("sources.workday.time.sleep"):
             jobs = fetch_jobs("blackrock", "BlackRock_Professional", "London", seen_urls={canonical_url})
 
@@ -146,14 +147,14 @@ class TestFetchJobs:
         }
         discovery = _post_mock(facets_no_match)
 
-        with patch("requests.post", return_value=discovery):
+        with patch("sources.workday._http.post", return_value=discovery):
             jobs = fetch_jobs("blackrock", "BlackRock_Professional", "Tokyo")
 
         assert jobs == []
 
     def test_post_error_returns_empty(self):
         import requests
-        with patch("requests.post", side_effect=requests.RequestException("timeout")):
+        with patch("sources.workday._http.post", side_effect=requests.RequestException("timeout")):
             jobs = fetch_jobs("blackrock", "BlackRock_Professional", "London")
 
         assert jobs == []
@@ -162,7 +163,7 @@ class TestFetchJobs:
         """A 429 during facet discovery logs the real error only, not 'No location facets matched'."""
         import requests
         err = requests.HTTPError("429 Client Error: Too Many Requests")
-        with caplog.at_level("WARNING"), patch("requests.post", side_effect=err):
+        with caplog.at_level("WARNING"), patch("sources.workday._http.post", side_effect=err):
             jobs = fetch_jobs("blackrock", "BlackRock_Professional", "London")
 
         assert jobs == []
@@ -179,8 +180,8 @@ class TestFetchJobs:
         page2 = _stubs_page(page2_postings, total=25)
         detail = _get_mock("Trading role.")
 
-        with patch("requests.post", side_effect=[discovery, page1, page2]), \
-             patch("requests.get", return_value=detail), \
+        with patch("sources.workday._http.post", side_effect=[discovery, page1, page2]), \
+             patch("sources.workday._http.get", return_value=detail), \
              patch("sources.workday.time.sleep"):
             jobs = fetch_jobs("blackrock", "BlackRock_Professional", "London")
 
@@ -192,8 +193,8 @@ class TestFetchJobs:
         stubs = _stubs_page([posting], total=1)
         detail = _get_mock("<p>" + "x" * 8000 + "</p>")
 
-        with patch("requests.post", side_effect=[discovery, stubs]), \
-             patch("requests.get", return_value=detail), \
+        with patch("sources.workday._http.post", side_effect=[discovery, stubs]), \
+             patch("sources.workday._http.get", return_value=detail), \
              patch("sources.workday.time.sleep"):
             jobs = fetch_jobs("blackrock", "BlackRock_Professional", "London")
 
@@ -205,8 +206,8 @@ class TestFetchJobs:
         stubs = _stubs_page([posting], total=1)
         detail = _get_mock("Low latency C++ role.")
 
-        with patch("requests.post", side_effect=[discovery, stubs]), \
-             patch("requests.get", return_value=detail), \
+        with patch("sources.workday._http.post", side_effect=[discovery, stubs]), \
+             patch("sources.workday._http.get", return_value=detail), \
              patch("sources.workday.time.sleep"):
             jobs = fetch_jobs("blackrock", "BlackRock_Professional", "London")
 
@@ -220,8 +221,8 @@ class TestFetchJobs:
         stubs = _stubs_page(postings, total=3)
         detail = _get_mock("Algo trading.")
 
-        with patch("requests.post", side_effect=[discovery, stubs]), \
-             patch("requests.get", return_value=detail), \
+        with patch("sources.workday._http.post", side_effect=[discovery, stubs]), \
+             patch("sources.workday._http.get", return_value=detail), \
              patch("sources.workday.time.sleep") as mock_sleep:
             fetch_jobs("blackrock", "BlackRock_Professional", "London")
 
@@ -249,8 +250,8 @@ class TestFetchJobs:
         stubs = _stubs_page([posting], total=1)
         detail = _get_mock("Electronic trading role.")
 
-        with patch("requests.post", side_effect=[_post_mock(alias_only_facets), stubs]), \
-             patch("requests.get", return_value=detail), \
+        with patch("sources.workday._http.post", side_effect=[_post_mock(alias_only_facets), stubs]), \
+             patch("sources.workday._http.get", return_value=detail), \
              patch("sources.workday.time.sleep"):
             jobs = fetch_jobs(
                 "barclays", "External_Career_Site_Barclays", "London",
@@ -263,7 +264,7 @@ class TestFetchJobs:
 
 class TestDiscoverLocationIds:
     def test_nested_pattern_returns_matching_ids(self):
-        with patch("requests.post", return_value=_post_mock(_FACETS_RESPONSE)):
+        with patch("sources.workday._http.post", return_value=_post_mock(_FACETS_RESPONSE)):
             facet_key, ids = _discover_location_ids("https://example.com/jobs", "London")
 
         assert facet_key == "locations"
@@ -274,7 +275,7 @@ class TestDiscoverLocationIds:
 
     def test_location_alias_unions_with_primary(self):
         """location_aliases extends the match: Canary Wharf included alongside London."""
-        with patch("requests.post", return_value=_post_mock(_FACETS_RESPONSE)):
+        with patch("sources.workday._http.post", return_value=_post_mock(_FACETS_RESPONSE)):
             facet_key, ids = _discover_location_ids(
                 "https://example.com/jobs", "London", location_aliases=["canary wharf"]
             )
@@ -286,7 +287,7 @@ class TestDiscoverLocationIds:
 
     def test_alias_only_match(self):
         """An alias that matches but the primary filter doesn't still returns IDs."""
-        with patch("requests.post", return_value=_post_mock(_FACETS_RESPONSE)):
+        with patch("sources.workday._http.post", return_value=_post_mock(_FACETS_RESPONSE)):
             facet_key, ids = _discover_location_ids(
                 "https://example.com/jobs", "Tokyo", location_aliases=["canary wharf"]
             )
@@ -295,7 +296,7 @@ class TestDiscoverLocationIds:
         assert _LONDON_ID_A not in ids
 
     def test_flat_pattern_returns_matching_ids(self):
-        with patch("requests.post", return_value=_post_mock(_FLAT_FACETS_RESPONSE)):
+        with patch("sources.workday._http.post", return_value=_post_mock(_FLAT_FACETS_RESPONSE)):
             facet_key, ids = _discover_location_ids("https://example.com/jobs", "London")
 
         assert facet_key == "Location"
@@ -303,13 +304,13 @@ class TestDiscoverLocationIds:
         assert "frankfurt-id" not in ids
 
     def test_case_insensitive(self):
-        with patch("requests.post", return_value=_post_mock(_FACETS_RESPONSE)):
+        with patch("sources.workday._http.post", return_value=_post_mock(_FACETS_RESPONSE)):
             facet_key, ids = _discover_location_ids("https://example.com/jobs", "london")
 
         assert len(ids) == 2
 
     def test_no_match_returns_empty(self):
-        with patch("requests.post", return_value=_post_mock(_FACETS_RESPONSE)):
+        with patch("sources.workday._http.post", return_value=_post_mock(_FACETS_RESPONSE)):
             facet_key, ids = _discover_location_ids("https://example.com/jobs", "Tokyo")
 
         assert facet_key == ""
@@ -318,7 +319,7 @@ class TestDiscoverLocationIds:
     def test_http_error_returns_none(self):
         """A failed request returns None (not an empty match) so callers can tell them apart."""
         import requests
-        with patch("requests.post", side_effect=requests.RequestException("timeout")):
+        with patch("sources.workday._http.post", side_effect=requests.RequestException("timeout")):
             result = _discover_location_ids("https://example.com/jobs", "London")
 
         assert result is None
@@ -326,7 +327,7 @@ class TestDiscoverLocationIds:
 
 class TestFetchContent:
     def test_strips_html(self):
-        with patch("requests.get", return_value=_get_mock("<p>Hello <strong>world</strong></p>")):
+        with patch("sources.workday._http.get", return_value=_get_mock("<p>Hello <strong>world</strong></p>")):
             result = _fetch_content("https://example.com/cxs/blackrock/BRP", "/job/x")
 
         assert "<p>" not in result
@@ -334,7 +335,7 @@ class TestFetchContent:
 
     def test_http_error_returns_empty(self):
         import requests
-        with patch("requests.get", side_effect=requests.RequestException("timeout")):
+        with patch("sources.workday._http.get", side_effect=requests.RequestException("timeout")):
             result = _fetch_content("https://example.com", "/job/x")
 
         assert result == ""
@@ -342,10 +343,33 @@ class TestFetchContent:
     def test_missing_description_returns_empty(self):
         m = MagicMock()
         m.json.return_value = {"jobPostingInfo": {}}
-        with patch("requests.get", return_value=m):
+        with patch("sources.workday._http.get", return_value=m):
             result = _fetch_content("https://example.com", "/job/x")
 
         assert result == ""
+
+
+class TestTLSFingerprint:
+    """Guards the Cloudflare workaround — see _WorkdayTLSAdapter."""
+
+    def _context(self):
+        adapter = _WorkdayTLSAdapter()
+        return adapter.poolmanager.connection_pool_kw["ssl_context"]
+
+    def test_post_handshake_auth_disabled(self):
+        assert self._context().post_handshake_auth is False
+
+    def test_otherwise_urllib3_defaults_kept(self):
+        """Only post-handshake auth changes: verification on, tickets still off as urllib3 sets them."""
+        ctx = self._context()
+        assert ctx.verify_mode == ssl.CERT_REQUIRED
+        assert ctx.options & ssl.OP_NO_TICKET
+        assert ctx.minimum_version >= ssl.TLSVersion.TLSv1_2
+
+    def test_session_uses_adapter_and_headers(self):
+        assert isinstance(_http.get_adapter("https://barclays.wd3.myworkdayjobs.com/"), _WorkdayTLSAdapter)
+        assert "Mozilla" in _http.headers["User-Agent"]
+        assert _http.headers["Content-Type"] == "application/json"
 
 
 class TestStripHtml:
