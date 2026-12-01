@@ -11,6 +11,9 @@ config_domi.py
 # Local debug scripts
 debug_gmail_efc.py
 
+# Assessor eval — holds the personal profile, labels and transcripts; local only (public repo)
+.claude/hillclimb/
+
 # Python
 __pycache__/
 *.py[cod]
