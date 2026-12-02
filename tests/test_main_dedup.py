@@ -165,6 +165,40 @@ class TestSamePlatformMultiLocation:
         written_jobs = mock_append.call_args[0][0]
         assert not any(j.get("recommendation") == "Dup" for j in written_jobs)
 
+    def test_placeholder_company_is_never_matched_as_a_dup(self):
+        """
+        Two unrelated roles share a title and have no known company ('Unknown', or empty).
+        The key 'quantitative developer|unknown' is already in the sheet and repeats within
+        the run, but says nothing about the employer, so every role is assessed.
+        """
+        jobs = [
+            {**_job("Quantitative Developer", "Unknown", "https://www.adzuna.co.uk/jobs/details/1")},
+            {**_job("Quantitative Developer", "UNKNOWN", "https://www.adzuna.co.uk/jobs/details/2")},
+            {**_job("Quantitative Developer", "  ", "https://www.adzuna.co.uk/jobs/details/3")},
+        ]
+        mock_assess, mock_append = _run(
+            companies=[_ADZUNA_FRIEND],
+            adzuna_jobs=jobs,
+            seen_title_keys={"quantitative developer|unknown": "https://www.linkedin.com/jobs/view/9/"},
+        )
+
+        assert mock_assess.call_count == 3
+        assert not any(j.get("recommendation") == "Dup" for j in mock_append.call_args[0][0])
+
+    def test_known_company_dup_unaffected_by_placeholder_rule(self):
+        """A role with a real company still matches an existing key after a placeholder-company role."""
+        original_url = "https://greenhouse.io/original"
+        mock_assess, mock_append = _run(
+            companies=[_ADZUNA_FRIEND],
+            adzuna_jobs=[_job("Quant Analyst", "Unknown", "https://www.adzuna.co.uk/jobs/details/1"),
+                         _job("Quant Analyst", "Goldman Sachs", "https://www.adzuna.co.uk/jobs/details/2")],
+            seen_title_keys={"quant analyst|goldman sachs": original_url},
+        )
+
+        assert mock_assess.call_count == 1
+        dups = [j for j in mock_append.call_args[0][0] if j.get("recommendation") == "Dup"]
+        assert [j["company"] for j in dups] == ["Goldman Sachs"]
+
     def test_adzuna_cross_platform_dup_still_caught(self):
         """
         A role already in the sheet (from any previous source) is still marked Dup

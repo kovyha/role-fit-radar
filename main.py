@@ -78,6 +78,10 @@ class _BlockingSafeHandler(logging.StreamHandler):
 
 _MAX_ISSUES_PER_SOURCE = 5  # distinct messages listed per source before collapsing the rest
 
+# Company values that identify no employer (eFinancialCareers writes "Unknown" for listings
+# without one); a title|company key built on them is not used for duplicate matching.
+_PLACEHOLDER_COMPANIES = frozenset({"", "unknown"})
+
 
 class _SourceIssueCollector(logging.Handler):
     """Records every WARNING+ log line emitted while a source is being fetched.
@@ -276,7 +280,12 @@ def main():
                     job["company"] = company["name"]
                 title_key = f"{job.get('title', '').lower()}|{job.get('company', '').lower()}"
                 current_source = company["source"]
-                if title_key in seen_title_keys:
+                # A placeholder company can't tell two employers apart: matching on it made
+                # unrelated same-titled roles look like duplicates, so they were never assessed.
+                # Such a role is assessed; URL dedup still catches a repeat of the same posting.
+                has_identity = bool(job.get("title", "").strip()) and \
+                    job.get("company", "").strip().lower() not in _PLACEHOLDER_COMPANIES
+                if has_identity and title_key in seen_title_keys:
                     existing_source = _title_key_source.get(title_key, "sheet")
                     if existing_source == current_source:
                         # Same platform, different location — genuine distinct posting; fall through
@@ -289,7 +298,7 @@ def main():
                         job["source"] = current_source
                         all_new_jobs.append(job)
                         continue
-                if title_key not in seen_title_keys:
+                if has_identity and title_key not in seen_title_keys:
                     seen_title_keys[title_key] = job.get("url", "")
                     _title_key_source[title_key] = current_source
                 logger.info(f"Assessing [{assess_idx}/{assess_total}]: {job['title']}")
