@@ -33,7 +33,7 @@ Tests use `unittest.mock` to avoid real network calls — safe to run locally at
 | Source file | Test file | What it covers |
 |---|---|---|
 | `sources/greenhouse.py` | `tests/test_greenhouse.py` | Greenhouse API fetch, location filter, HTML stripping, content truncation |
-| `sources/gmail_linkedin.py` | `tests/test_gmail_linkedin.py` | IMAP login, job-card parsing (ignores "Jobs similar to" header and "Apply now" buttons), guest-API description fetch with retry/backoff and pacing, posting-over-card field precedence |
+| `sources/gmail_linkedin.py` | `tests/test_gmail_linkedin.py` | IMAP login, job-card parsing (ignores "Jobs similar to" header and "Apply now" buttons), guest-API description fetch with retry/backoff and pacing, posting-over-card field precedence, title filter (blocklist only by default; the email card's title is checked before the description fetch and the posting's own title again after it), `main.py` passing the config's allowlist and blocklist to the source |
 | `sources/efinancialcareers.py` | `tests/test_efinancialcareers.py` | Playwright browser automation, keyword/location URL encoding, user-agent headers |
 | `sources/ashby.py` | `tests/test_ashby.py` | Ashby ATS API fetch, title filtering, seen-URL skip, required fields |
 | `sources/eightfold.py` | `tests/test_eightfold.py` | Eightfold pagination, title filtering, HTML stripping, content truncation |

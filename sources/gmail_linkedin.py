@@ -25,8 +25,9 @@ from bs4 import BeautifulSoup
 
 from config import (
     LINKEDIN_LABEL, LINKEDIN_EMAIL_FROM, GMAIL_IMAP_HOST, LINKEDIN_TITLE_SUFFIXES,
-    JOB_CONTENT_MAX_CHARS, REQUEST_TIMEOUT_SECS,
+    JOB_CONTENT_MAX_CHARS, REQUEST_TIMEOUT_SECS, TITLE_BLOCKLIST,
 )
+from sources.filters import explain_filter_result, log_filter_debug
 
 logger = logging.getLogger(__name__.rsplit(".", 1)[-1])
 
@@ -43,12 +44,20 @@ _RETRY_DELAYS_SECS = (3, 10, 30)  # backoff before each retry of a throttled req
 _RETRY_STATUSES = {429, 999, 500, 502, 503, 504}  # 999 = LinkedIn's anti-bot response
 
 
-def fetch_jobs(seen_urls: set = None) -> list[dict]:
+def fetch_jobs(seen_urls: set = None, *, allowlist: frozenset | None = None, blocklist: frozenset | None = None) -> list[dict]:
     """
     Fetch LinkedIn job alerts from Gmail, parse job listings, and fetch full descriptions.
     Pass seen_urls (from Google Sheet) to skip description fetches for known jobs.
+
+    Titles are checked with passes-local-filter semantics. LinkedIn alerts are keyword searches
+    the user set up on LinkedIn, so by default only the blocklist applies (allowlist None means
+    no allowlist check; blocklist None means TITLE_BLOCKLIST). The email card's title is checked
+    before the description fetch, and the posting's own title, which replaces it, after.
+
     Returns list of dicts: {title, url, location, department, content, company}
     """
+    allowlist = frozenset() if allowlist is None else allowlist
+    blocklist = TITLE_BLOCKLIST if blocklist is None else blocklist
     jobs = []
 
     try:
@@ -145,21 +154,40 @@ def fetch_jobs(seen_urls: set = None) -> list[dict]:
                 seen_in_run.add(job["url"])
                 delta_jobs.append(job)
 
-        # Step 6: Fetch descriptions only for the delta
-        logger.info(f"{len(delta_jobs)} new job(s) to fetch descriptions for")
-        for i, job in enumerate(delta_jobs, 1):
+        # Step 6: Title filter on the email card, before spending a description request
+        debug_blocked: list[tuple[str, str]] = []
+        to_fetch = []
+        for job in delta_jobs:
+            reason = explain_filter_result(job["title"], allowlist, blocklist)
+            if reason:
+                debug_blocked.append((job["title"], reason))
+            else:
+                to_fetch.append(job)
+
+        # Step 7: Fetch descriptions only for the jobs that passed
+        logger.info(f"{len(to_fetch)} new job(s) to fetch descriptions for")
+        kept = []
+        for i, job in enumerate(to_fetch, 1):
             if i > 1:
                 time.sleep(_PACE_SECS)
-            logger.info(f"Fetching description {i}/{len(delta_jobs)}: {job['title']}")
+            logger.info(f"Fetching description {i}/{len(to_fetch)}: {job['title']}")
             page_data = _fetch_job_description(job["url"])
             job["content"] = page_data["content"]
             # The posting itself is authoritative; the email card is the fallback
             for key in ("title", "company", "location"):
                 if page_data.get(key):
                     job[key] = page_data[key]
+            # The posting's title can differ from the card's, so it is checked again
+            reason = explain_filter_result(job["title"], allowlist, blocklist)
+            if reason:
+                debug_blocked.append((job["title"], reason))
+            else:
+                kept.append(job)
 
-        logger.info(f"Done — {len(delta_jobs)} new job(s) from LinkedIn alerts")
-        return delta_jobs
+        log_filter_debug(logger, [j["title"] for j in delta_jobs], debug_blocked, [j["title"] for j in kept],
+                         total=len(jobs), seen=len(jobs) - len(delta_jobs), new=len(kept))
+        logger.info(f"Done — {len(kept)} new job(s) from LinkedIn alerts")
+        return kept
 
     except Exception as e:
         logger.error(f"Error fetching jobs: {e}")

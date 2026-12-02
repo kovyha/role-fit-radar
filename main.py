@@ -192,7 +192,7 @@ def _fetch_with_company_context(company: dict, seen_urls: set, allowlist, blockl
         elif source == "scraper":
             return scraper_fetch(company["url"], LOCATION_FILTER)
         elif source == "linkedin_email":
-            return linkedin_fetch(seen_urls=seen_urls)
+            return linkedin_fetch(seen_urls=seen_urls, allowlist=allowlist, blocklist=blocklist)
         elif source == "efinancialcareers":
             return efinancial_fetch(LOCATION_FILTER, seen_urls=seen_urls, search_terms=company.get("search_terms"), allowlist=allowlist, blocklist=blocklist)
         elif source == "ashby":

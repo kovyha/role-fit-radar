@@ -107,6 +107,9 @@ COMPANIES = [
     {
         "name": "LinkedIn",
         "source": "linkedin_email",
+        # Alerts are keyword searches set up on LinkedIn: only the blocklist adds value locally.
+        "local_allowlist": frozenset(),
+        "local_blocklist": TITLE_BLOCKLIST,
     },
 
     # eFinancialCareers — search_terms drives server-side keyword search:

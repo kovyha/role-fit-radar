@@ -245,7 +245,7 @@ class TestFetchJobsIMAP:
         }
 
         from sources.gmail_linkedin import fetch_jobs
-        jobs = fetch_jobs()
+        jobs = fetch_jobs(blocklist=frozenset())  # no title filter: this test is about the overwrite
 
         assert len(jobs) == 3
         assert all((j["title"], j["company"], j["location"]) == ("Research Engineer", "DeepMind", "Zurich")
@@ -283,6 +283,80 @@ class TestFetchJobsIMAP:
 
         assert len(jobs) > 1
         assert no_sleep.call_args_list == [call(_PACE_SECS)] * (len(jobs) - 1)
+
+
+class TestFetchJobsTitleFilter:
+    """The email fixture holds three cards: Senior Software Engineer (123456), Product Manager
+    (789012) and Data Scientist (345678)."""
+
+    def _run(self, mock_imap_class, mock_imap_connection, email_bytes, desc, **filters):
+        mock_imap_class.return_value = mock_imap_connection
+        mock_imap_connection.fetch.return_value = ('OK', [(None, email_bytes)])
+        with patch('sources.gmail_linkedin._fetch_job_description', side_effect=desc) as mock_fetch:
+            from sources.gmail_linkedin import fetch_jobs
+            jobs = fetch_jobs(**filters)
+        return jobs, [c.args[0].split("/")[-2] for c in mock_fetch.call_args_list]
+
+    @patch.dict('os.environ', FAKE_ENV)
+    @patch('sources.gmail_linkedin.imaplib.IMAP4_SSL')
+    def test_blocklisted_card_is_dropped_before_its_description_is_fetched(
+            self, mock_imap_class, mock_imap_connection, linkedin_email_html, create_email_message, no_sleep):
+        jobs, fetched = self._run(mock_imap_class, mock_imap_connection,
+                                  create_email_message(linkedin_email_html).as_bytes(),
+                                  lambda url: {"content": "JD"}, blocklist=frozenset({"product manager"}))
+
+        assert [j["title"] for j in jobs] == ["Senior Software Engineer", "Data Scientist"]
+        assert "789012" not in fetched, "no description request for a blocked title"
+
+    @patch.dict('os.environ', FAKE_ENV)
+    @patch('sources.gmail_linkedin.imaplib.IMAP4_SSL')
+    def test_posting_title_is_checked_again_after_the_fetch(
+            self, mock_imap_class, mock_imap_connection, linkedin_email_html, create_email_message, no_sleep):
+        # The card says "Data Scientist", but the posting's own title is an AVP role
+        def desc(url):
+            title = "Data Scientist - Assistant Vice President" if "345678" in url else ""
+            return {"content": "JD", "title": title}
+
+        jobs, fetched = self._run(mock_imap_class, mock_imap_connection,
+                                  create_email_message(linkedin_email_html).as_bytes(),
+                                  desc, blocklist=frozenset({"assistant vice president"}))
+
+        assert "345678" in fetched
+        assert [j["title"] for j in jobs] == ["Senior Software Engineer", "Product Manager"]
+
+    @patch.dict('os.environ', FAKE_ENV)
+    @patch('sources.gmail_linkedin.imaplib.IMAP4_SSL')
+    def test_default_is_blocklist_only(
+            self, mock_imap_class, mock_imap_connection, linkedin_email_html, create_email_message, no_sleep):
+        # None of these titles contains a TITLE_TERMS allowlist term, yet with no lists passed
+        # the source applies TITLE_BLOCKLIST only, so just the blocklisted title is dropped.
+        with patch('sources.gmail_linkedin.TITLE_BLOCKLIST', frozenset({"product manager"})):
+            jobs, _ = self._run(mock_imap_class, mock_imap_connection,
+                                create_email_message(linkedin_email_html).as_bytes(),
+                                lambda url: {"content": "JD"})
+
+        assert [j["title"] for j in jobs] == ["Senior Software Engineer", "Data Scientist"]
+
+    @patch.dict('os.environ', FAKE_ENV)
+    @patch('sources.gmail_linkedin.imaplib.IMAP4_SSL')
+    def test_blocked_titles_are_logged_in_the_filter_summary(
+            self, mock_imap_class, mock_imap_connection, linkedin_email_html, create_email_message, no_sleep, caplog):
+        with caplog.at_level(logging.INFO):
+            self._run(mock_imap_class, mock_imap_connection, create_email_message(linkedin_email_html).as_bytes(),
+                      lambda url: {"content": "JD"}, blocklist=frozenset({"product manager"}))
+
+        assert any("1 blocked" in r.getMessage() for r in caplog.records)
+
+
+class TestMainDispatch:
+    def test_config_lists_are_passed_to_the_linkedin_source(self):
+        from main import _fetch_with_company_context
+        company = {"name": "LinkedIn", "source": "linkedin_email"}
+
+        with patch("main.linkedin_fetch", return_value=[]) as mock_fetch:
+            _fetch_with_company_context(company, {"u"}, frozenset(), frozenset({"avp"}))
+
+        assert mock_fetch.call_args.kwargs == {"seen_urls": {"u"}, "allowlist": frozenset(), "blocklist": frozenset({"avp"})}
 
 
 # Trimmed from a real guest API response. The applicant-count element also carries
