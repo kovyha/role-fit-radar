@@ -40,11 +40,12 @@ In the `Profile` tab, write your background as key-value rows:
 | LLM/Agent Work | blahy |
 | Education | blah |
 | Target Roles | blah |
-| Deal Breakers | blah |
+| Seniority | blah |
+| Exclusions | blah |
 
-Extend or edit freely — the LLM reads this tab directly.
+Extend or edit freely — the LLM reads this tab directly. Scoring relies on three rows by name: **Target Roles** and **Seniority** set each role's start score, and **Exclusions** lists role types to skip (it replaces the old "Deal Breakers" row).
 
-**How a role's score and label are set:** the model maps each required qualification to profile evidence (written to the `Requirement Evidence` column) and lists the unmet ones. `UNMET_REQUIRED_SCORE_CAPS` caps the fit score by the number of unmet requirements, then `RECOMMENDATION_THRESHOLDS` maps the capped score to Apply / Maybe / Skip. The final label is the lower of that band and the model's own label, except that a reasoning starting with `MS-MIRROR:` is never below Maybe.
+**How a role's score and label are set:** the model sorts the ad's qualifications into hard and soft, maps each hard one to profile evidence (written to the `Requirement Evidence` column), and sets a start score from the profile's Target Roles and Seniority rows, checking Exclusions first. Each unmet hard qualification gets a deduction: 3 if the job's core work depends on it, 2 if important, 1 if secondary. Python computes start − 3 per core gap − the other gaps, which together cost at most `NON_CORE_DEDUCTION_CAP`. A role is hidden (Skip) only for a profile-rule Skip, two or more core gaps, an off-track role scoring 3 or less, or any score of 2 or less; otherwise it is shown, as Apply at `APPLY_THRESHOLD` or above, else Maybe. A reasoning starting with `MS-MIRROR:` is never hidden. The digest email ("Score working") and the sheet show the arithmetic point by point.
 
 ### 4. Gmail App Password
 

@@ -143,13 +143,18 @@ def get_profile() -> str:
         return ""
 
 
-def _format_evidence(entries: list[dict] | None) -> str:
-    """One line per required qualification: requirement → evidence [mode, last hands-on year]."""
-    return "\n".join(
+def _format_evidence(entries: list[dict] | None, working: str = "") -> str:
+    """
+    One line per required qualification: requirement → evidence [mode, last hands-on year].
+    The score's arithmetic (assessor's score_working) comes first, as a "Score:" line.
+    """
+    lines = [f"Score: {working}"] if working else []
+    lines += [
         f"{e.get('requirement', '')} → {e.get('evidence', 'none')} "
         f"[{e.get('mode', 'none')}, last hands-on: {e.get('last_hands_on_year', 'none')}]"
         for e in entries or []
-    )
+    ]
+    return "\n".join(lines)
 
 
 def append_jobs(jobs: list[dict]) -> list[str]:
@@ -190,7 +195,7 @@ def append_jobs(jobs: list[dict]) -> list[str]:
             job.get("recommendation", ""),
             job.get("reasoning", ""),
             f"{title.lower()}|{company.lower()}",
-            _format_evidence(job.get("required_quals_evidence")),
+            _format_evidence(job.get("required_quals_evidence"), job.get("score_working", "")),
         ]
         rows.append(row)
 

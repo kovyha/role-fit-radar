@@ -247,6 +247,14 @@ def _build_html(jobs: list[dict], pending_companies: list[dict] | None = None, s
                 if summary else ""
             )
 
+            # How the score was reached, point by point (assessor's score_working)
+            working = job.get("score_working", "")
+            working_html = (
+                f'<br><br><strong>Score working:</strong> '
+                f'<span style="font-size:12px;color:#555;">{html_lib.escape(working)}</span>'
+                if working else ""
+            )
+
             rows += f"""
         <tr>
             <td style="padding:8px;border-bottom:1px solid #eee;">
@@ -261,7 +269,7 @@ def _build_html(jobs: list[dict], pending_companies: list[dict] | None = None, s
             </td>
             <td style="padding:8px;border-bottom:1px solid #eee;font-size:13px;">
                 <strong>Strengths:</strong> {job.get('key_strengths', '')}<br><br>
-                <strong>Gaps:</strong> {job.get('key_gaps', '')}<br><br>
+                <strong>Gaps:</strong> {job.get('key_gaps', '')}{working_html}<br><br>
                 <em>{job.get('reasoning', '')}</em>
             </td>
         </tr>"""
@@ -354,6 +362,8 @@ def _build_plain(jobs: list[dict], pending_companies: list[dict] | None = None, 
             f"Gaps:           {job.get('key_gaps', '')}",
             f"Verdict:        {job.get('reasoning', '')}",
         ]
+        if job.get("score_working"):
+            entry.insert(-1, f"Score working:  {job['score_working']}")
         if job.get("recommendation") == "Apply" and job.get("sheet_url"):
             entry.append(f"Sheet row:      {job['sheet_url']}")
         entry.append("")

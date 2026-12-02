@@ -20,10 +20,11 @@ SAMPLE_JOB = {
 
 VALID_RESPONSE = {
     "unmet_required_quals": [],
-    "fit_score": 9,
+    "start_score": 9,
+    "deductions": [],
     "key_strengths": "18 years in algo execution. Production VWAP and ML models at Credit Suisse.",
     "key_gaps": "No pure alpha research background.",
-    "recommendation": "Apply",
+    "profile_rule_skip": "none",
     "reasoning": "Strong execution engineering fit across all three roles.",
 }
 
@@ -31,6 +32,13 @@ VALID_RESPONSE = {
 @pytest.fixture(autouse=True)
 def fake_api_key(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+
+@pytest.fixture(autouse=True)
+def scoring_constants(monkeypatch):
+    """Pin the scoring constants so the tests don't depend on the local config.py."""
+    monkeypatch.setattr("assessor.APPLY_THRESHOLD", 7)
+    monkeypatch.setattr("assessor.NON_CORE_DEDUCTION_CAP", 2)
 
 
 def _make_mock_response(response_text: str):
@@ -137,105 +145,13 @@ def test_prompt_contains_required_quals_rubric(mock_client):
     system = _get_system_text(mock_client.messages.create.call_args)
     assert "SCORING RUBRIC" in system, "Required-quals rubric block missing from prompt"
     assert "unmet_required_quals" in system, "unmet_required_quals field missing from rubric"
-    assert "1 unmet" in system, "Single-miss cap reference missing from rubric"
-    assert "2+ unmet" in system, "Double-miss cap reference missing from rubric"
-
-
-@patch("assessor._client")
-def test_cap_enforced_one_unmet(mock_client):
-    response = {**VALID_RESPONSE, "unmet_required_quals": ["Must have C++ experience"], "fit_score": 8}
-    mock_client.messages.create.return_value = _make_mock_response(json.dumps(response))
-
-    from assessor import assess_fit
-    result = assess_fit(SAMPLE_JOB, SAMPLE_PROFILE)
-
-    assert result["fit_score"] == 6, "Score should be capped at 6 for one unmet required qual"
-    assert result["unmet_required_quals"] == ["Must have C++ experience"]
-
-
-@patch("assessor._client")
-def test_cap_enforced_two_unmet(mock_client):
-    response = {
-        **VALID_RESPONSE,
-        "unmet_required_quals": ["Must have C++ experience", "Fixed-income domain required"],
-        "fit_score": 7,
-    }
-    mock_client.messages.create.return_value = _make_mock_response(json.dumps(response))
-
-    from assessor import assess_fit
-    result = assess_fit(SAMPLE_JOB, SAMPLE_PROFILE)
-
-    assert result["fit_score"] == 4, "Score should be capped at 4 for two+ unmet required quals"
-
-
-@patch("assessor._client")
-def test_no_cap_when_no_unmet(mock_client):
-    response = {**VALID_RESPONSE, "unmet_required_quals": [], "fit_score": 9}
-    mock_client.messages.create.return_value = _make_mock_response(json.dumps(response))
-
-    from assessor import assess_fit
-    result = assess_fit(SAMPLE_JOB, SAMPLE_PROFILE)
-
-    assert result["fit_score"] == 9, "Score should be unchanged when no unmet required quals"
-
-
-_THRESHOLDS = patch("assessor.RECOMMENDATION_THRESHOLDS", [(7, "Apply"), (4, "Maybe")])
+    assert '"start_score"' in system and '"deductions"' in system, "start score / deductions missing from rubric"
 
 
 def _assess_with(mock_client, **overrides):
     mock_client.messages.create.return_value = _make_mock_response(json.dumps({**VALID_RESPONSE, **overrides}))
     from assessor import assess_fit
-    with _THRESHOLDS:
-        return assess_fit(SAMPLE_JOB, SAMPLE_PROFILE)
-
-
-@patch("assessor._client")
-def test_capped_score_downgrades_model_apply(mock_client):
-    result = _assess_with(mock_client, fit_score=8, recommendation="Apply",
-                          unmet_required_quals=["Must have C++", "Fixed-income domain required"])
-
-    assert result["fit_score"] == 4
-    assert result["recommendation"] == "Maybe", "A capped 4/10 must not stay Apply"
-
-
-@patch("assessor._client")
-def test_score_below_lowest_threshold_is_skip(mock_client):
-    result = _assess_with(mock_client, fit_score=3, recommendation="Maybe")
-
-    assert result["recommendation"] == "Skip"
-
-
-@patch("assessor._client")
-def test_score_band_never_raises_model_label(mock_client):
-    # e.g. a strong fit the model Skipped because the role is outside London
-    result = _assess_with(mock_client, fit_score=9, recommendation="Skip")
-
-    assert result["recommendation"] == "Skip"
-
-
-@patch("assessor._client")
-def test_unrecognised_model_label_uses_score_band(mock_client):
-    result = _assess_with(mock_client, fit_score=7, recommendation="Strong yes")
-
-    assert result["recommendation"] == "Apply"
-
-
-@patch("assessor._client")
-def test_ms_mirror_floored_at_maybe(mock_client):
-    result = _assess_with(mock_client, fit_score=8, recommendation="Skip",
-                          unmet_required_quals=["Must have C++", "Fixed-income domain required", "PhD"],
-                          reasoning="MS-MIRROR: Head of EMEA benchmark execution, same scope as MS.")
-
-    assert result["fit_score"] == 4
-    assert result["recommendation"] == "Maybe"
-
-
-@patch("assessor._client")
-def test_ms_mirror_does_not_lower_apply(mock_client):
-    result = _assess_with(mock_client, fit_score=9, recommendation="Apply",
-                          reasoning="MS-MIRROR: Global head of execution technology.")
-
-    assert result["recommendation"] == "Apply"
+    return assess_fit(SAMPLE_JOB, SAMPLE_PROFILE)
 
 
 @patch("assessor._client")
@@ -296,7 +212,7 @@ def test_reads_answer_after_thinking_block(mock_client):
     result = assess_fit(SAMPLE_JOB, SAMPLE_PROFILE)
 
     assert "assessment_failed" not in result
-    assert result["fit_score"] == VALID_RESPONSE["fit_score"]
+    assert result["fit_score"] == VALID_RESPONSE["start_score"]
 
 
 @patch("assessor._client")
@@ -423,3 +339,108 @@ def test_short_jd_is_still_assessed(mock_client):
 
     mock_client.messages.create.assert_called_once()
     assert "assessment_failed" not in result
+
+
+# ── start score, deductions and labelling ──────────────────────────────────────────────────
+
+def _deduction_response(start, points, rule="none", reasoning="Verdict.", **extra):
+    return {
+        "role_summary": "Execution technology lead.",
+        "required_quals_evidence": [],
+        "unmet_required_quals": [f"req {i}" for i in range(len(points))],
+        "start_score": start,
+        "deductions": [{"requirement": f"req {i}", "points": p, "reason": "why"} for i, p in enumerate(points)],
+        "key_strengths": "S [Role 1]",
+        "key_gaps": "G",
+        "profile_rule_skip": rule,
+        "reasoning": reasoning,
+        **extra,
+    }
+
+
+def _assess_deductions(mock_client, response):
+    mock_client.messages.create.return_value = _make_mock_response(json.dumps(response))
+    from assessor import assess_fit
+    return assess_fit(SAMPLE_JOB, SAMPLE_PROFILE)
+
+
+@patch("assessor._client")
+def test_deductions_prompt_asks_for_start_score_and_deductions(mock_client):
+    _assess_deductions(mock_client, _deduction_response(8, []))
+
+    system = _get_system_text(mock_client.messages.create.call_args)
+    assert '"start_score"' in system and '"deductions"' in system and '"profile_rule_skip"' in system
+    assert "3 = core" in system and "2 = important" in system and "1 = secondary" in system
+    assert "Check the profile's Exclusions row first" in system
+    assert "Leading, owning or delivering a system counts as experience building it" in system
+    assert "capped externally" not in system, "the retired count-based caps must not reappear"
+
+
+@pytest.mark.parametrize("start, points, rule, reasoning, want_label, want_score", [
+    (8, [3], "none", "", "Maybe", 5),                     # one core gap: shown
+    (8, [3, 3], "none", "", "Skip", 2),                   # two core gaps: hidden
+    (9, [2, 2, 1], "none", "", "Apply", 7),               # non-core gaps capped at -2
+    (8, [], "Location", "", "Skip", 8),                    # a profile rule hides a high score
+    (2, [], "none", "", "Skip", 2),                        # excluded role
+    (4, [2], "none", "", "Skip", 2),                       # off-track and low
+    (4, [], "none", "", "Maybe", 4),                       # off-track but no gaps: shown
+    (6, [3, 2], "none", "", "Skip", 1),                    # on-track but score <= 2: hidden
+    (6, [3], "none", "", "Maybe", 3),                      # on-track score 3: shown (when unsure, show)
+    (8, [3, 3], "none", "MS-MIRROR: mirrors MS role", "Maybe", 2),  # MS-MIRROR never hidden
+    (9, [], "none", "MS-MIRROR: global head of execution", "Apply", 9),  # ...and never lowered
+])
+@patch("assessor._client")
+def test_deductions_labelling(mock_client, start, points, rule, reasoning, want_label, want_score):
+    result = _assess_deductions(mock_client, _deduction_response(start, points, rule, reasoning or "Verdict."))
+
+    assert result["recommendation"] == want_label
+    assert result["fit_score"] == want_score
+    assert result["core_gaps"] == sum(1 for p in points if p == 3)
+
+
+@patch("assessor._client")
+def test_deductions_working_itemises_each_gap(mock_client):
+    result = _assess_deductions(mock_client, _deduction_response(9, [3, 2, 1, 1]))
+
+    w = result["score_working"]
+    assert w.startswith("start 9 (track and seniority)")
+    assert "−3 req 0 (core)" in w and "−2 req 1 (important)" in w and "−1 req 2 (secondary)" in w
+    assert "non-core gaps capped at −2 (from −4)" in w
+    assert w.endswith("= 4")
+
+
+@patch("assessor._client")
+def test_deductions_working_shows_floor_and_profile_rule(mock_client):
+    floored = _assess_deductions(mock_client, _deduction_response(4, [3, 3]))
+    assert floored["fit_score"] == 1
+    assert floored["score_working"].endswith("= -2, shown as 1")
+
+    ruled = _assess_deductions(mock_client, _deduction_response(8, [], rule="Exclusions: pure quant research"))
+    assert ruled["score_working"].endswith("; Skip by profile rule: Exclusions: pure quant research")
+
+
+@patch("assessor._client")
+def test_deduction_points_are_clamped_to_1_to_3(mock_client):
+    result = _assess_deductions(mock_client, _deduction_response(9, [5, 0]))
+
+    assert [d["points"] for d in result["deductions"]] == [3, 1]
+    assert result["fit_score"] == 9 - 3 - 1
+
+
+@patch("assessor._client")
+def test_deductions_without_start_score_fails_cleanly(mock_client):
+    response = _deduction_response(8, [])
+    del response["start_score"]
+    result = _assess_deductions(mock_client, response)
+
+    assert result["assessment_failed"] is True
+    assert result["recommendation"] == "Manual review needed"
+
+
+@patch("assessor._client")
+def test_request_has_explicit_timeout_for_long_outputs(mock_client):
+    mock_client.messages.create.return_value = _make_mock_response(json.dumps(VALID_RESPONSE))
+    from assessor import assess_fit
+    assess_fit(SAMPLE_JOB, SAMPLE_PROFILE)
+
+    assert mock_client.messages.create.call_args.kwargs["timeout"] == 600

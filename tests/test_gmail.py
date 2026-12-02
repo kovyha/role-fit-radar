@@ -193,3 +193,24 @@ class TestRoleSummary:
     def test_plain_shows_summary(self):
         plain = _build_plain([{**_OK_JOB, "role_summary": self.SUMMARY}])
         assert f"Summary:        {self.SUMMARY}" in plain
+
+
+class TestScoreWorking:
+    WORKING = "start 8 (track and seniority); −3 Pre-trade risk platforms <global> (core) = 5"
+
+    def test_html_shows_escaped_working(self):
+        html = _build_html([{**_OK_JOB, "score_working": self.WORKING}])
+        assert "Score working:" in html
+        assert "Pre-trade risk platforms &lt;global&gt; (core)" in html
+        assert html.index("Gaps:") < html.index("Score working:")
+
+    def test_html_omits_working_when_missing(self):
+        assert "Score working:" not in _build_html([_OK_JOB])
+
+    def test_plain_shows_working_before_verdict(self):
+        plain = _build_plain([{**_OK_JOB, "score_working": self.WORKING}])
+        assert f"Score working:  {self.WORKING}" in plain
+        assert plain.index("Score working:") < plain.index("Verdict:")
+
+    def test_plain_omits_working_when_missing(self):
+        assert "Score working:" not in _build_plain([_OK_JOB])

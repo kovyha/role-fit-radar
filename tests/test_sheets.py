@@ -215,6 +215,16 @@ class TestAppendJobsWritesRequirementEvidence:
             "Production C++ → none [none, last hands-on: none]"
         )
 
+    def test_score_working_comes_first(self):
+        ws = _make_append_ws()
+        evidence = [{"requirement": "Production C++", "evidence": "none", "last_hands_on_year": "none", "mode": "none"}]
+
+        with _patch_sheet(ws), _SHEET_ENV:
+            append_jobs([{**self._JOB, "required_quals_evidence": evidence, "score_working": "start 8 (track and seniority) = 8"}])
+
+        written = ws.append_rows.call_args[0][0][0][-1]
+        assert written == "Score: start 8 (track and seniority) = 8\nProduction C++ → none [none, last hands-on: none]"
+
     def test_evidence_blank_when_absent(self):
         ws = _make_append_ws()
 

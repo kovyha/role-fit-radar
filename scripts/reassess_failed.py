@@ -217,7 +217,7 @@ def reassess(worksheet, profile: str, dry_run: bool = False) -> dict:
         logger.info(f"  → {result.get('fit_score')}/10 {result.get('recommendation')}")
         if not dry_run:
             worksheet.update(values=values, range_name=ASSESSMENT_RANGE.format(row=row_num), value_input_option="RAW")
-            worksheet.update(values=[[_format_evidence(result.get("required_quals_evidence"))]],
+            worksheet.update(values=[[_format_evidence(result.get("required_quals_evidence"), result.get("score_working", ""))]],
                              range_name=EVIDENCE_RANGE.format(row=row_num), value_input_option="RAW")
         outcome["fixed"].append((label, f"{result.get('fit_score')}/10 {result.get('recommendation')}"))
 

@@ -184,20 +184,21 @@ CV_QUANT_KEYWORDS: set[str] = {
 }
 
 CLAUDE_MODEL = "claude-haiku-5-5"
-ASSESSOR_MAX_TOKENS = 16000  # room for thinking (Haiku 5.5+) plus the JSON answer; billed on use only
+ASSESSOR_MAX_TOKENS = 32000  # room for thinking plus the JSON answer (long ads reach ~23K); billed on use only
 
 # Thinking depth for models that support effort ("low" / "medium" / "high" / "xhigh" / "max").
 # None sends no effort parameter — required for Haiku 4.5, which rejects it.
 ASSESSOR_EFFORT: str | None = "high"
 
-# Score caps applied when the model identifies unmet required qualifications.
-# Key = number of unmet required quals, value = maximum allowed fit_score.
-UNMET_REQUIRED_SCORE_CAPS: dict[int, int] = {1: 6, 2: 4}
-
-# Score bands applied after the caps above. Each entry is (minimum fit_score,
-# label), checked in order; a score below every threshold maps to "Skip".
-# The final recommendation is the lower of this label and the model's own.
-RECOMMENDATION_THRESHOLDS: list[tuple[int, str]] = [(7, "Apply"), (4, "Maybe")]
+# Scoring: the model sets a start score from the profile's Target Roles and Seniority rows
+# (checking Exclusions first) and lists a deduction per unmet hard qualification: 3 core,
+# 2 important, 1 secondary. Python computes start − 3 per core gap − other gaps (capped at
+# NON_CORE_DEDUCTION_CAP). A role is hidden (Skip) only for a profile-rule Skip, 2+ core gaps,
+# an off-track low score or any score ≤2; otherwise it is shown, as Apply at APPLY_THRESHOLD
+# or above, else Maybe. The email and sheet show the arithmetic. The profile needs Target
+# Roles, Seniority and Exclusions rows.
+APPLY_THRESHOLD = 7
+NON_CORE_DEDUCTION_CAP = 2
 
 # Keyword-triggered hints injected into the assessor prompt.
 # Each entry is (list_of_keywords, hint_text). If any keyword in the list

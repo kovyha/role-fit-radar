@@ -340,6 +340,8 @@ def _print_assessment(name: str, result: dict) -> None:
             print(f"  Unmet Req  : {q}")
     print(f"  Strengths  : {result.get('key_strengths', '')}")
     print(f"  Gaps       : {result.get('key_gaps', '')}")
+    if result.get("score_working"):
+        print(f"  Working    : {result['score_working']}")
     print(f"  Reasoning  : {result.get('reasoning', '')}")
     print(f"{sep}\n")
 
