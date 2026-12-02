@@ -139,7 +139,7 @@ python main.py --file job.pdf --profile my_profile.txt
 
 ### Re-assess failed rows
 
-When an assessment fails (fit score 0, recommendation "Manual review needed" — flagged in the digest email with `[N ASSESS FAILED]`), re-run it against the Jobs tab:
+When an assessment fails (fit score 0, recommendation "Manual review needed" — flagged in the digest email with `[N ASSESS FAILED]`), re-run it against the Jobs tab. A role whose job description couldn't be fetched lands here too, with Reasoning starting `[EMPTY JD]`: it is never sent to the model, since it would be scored on its title alone.
 
 ```bash
 python -m scripts.reassess_failed            # re-assess and update rows in place

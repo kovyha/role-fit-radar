@@ -393,3 +393,33 @@ def test_rubric_treats_uk_integrated_masters_as_masters(mock_client):
     assert "MEng" in system and "Master's-level" in system, "UK integrated Master's equivalence missing"
     assert "or related field" in system, "'or related field' allowance missing"
     assert "PhD requirement is not met by a Master's" in system, "PhD guard missing"
+
+
+@pytest.mark.parametrize("content", ["", "   \n  ", None])
+@patch("assessor._client")
+def test_empty_jd_is_not_sent_to_model(mock_client, content, caplog):
+    """A job with no description is returned as failed, tagged [EMPTY JD], without an API call."""
+    import logging
+    from assessor import EMPTY_JD_TAG, assess_fit
+
+    with caplog.at_level(logging.WARNING):
+        result = assess_fit({**SAMPLE_JOB, "content": content}, SAMPLE_PROFILE)
+
+    mock_client.messages.create.assert_not_called()
+    assert result["assessment_failed"] is True
+    assert result["recommendation"] == "Manual review needed"
+    assert result["fit_score"] == 0
+    assert result["reasoning"].startswith(EMPTY_JD_TAG)
+    assert any(r.levelno == logging.WARNING and EMPTY_JD_TAG in r.getMessage() for r in caplog.records)
+
+
+@patch("assessor._client")
+def test_short_jd_is_still_assessed(mock_client):
+    """Only an empty description is refused: a short one is sent to the model as usual."""
+    from assessor import assess_fit
+    mock_client.messages.create.return_value = _make_mock_response(json.dumps(VALID_RESPONSE))
+
+    result = assess_fit({**SAMPLE_JOB, "content": "Build execution algos in C++."}, SAMPLE_PROFILE)
+
+    mock_client.messages.create.assert_called_once()
+    assert "assessment_failed" not in result

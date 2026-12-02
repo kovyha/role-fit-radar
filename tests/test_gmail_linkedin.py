@@ -1,5 +1,8 @@
+import logging
+
 import pytest
-from unittest.mock import patch, AsyncMock
+import requests
+from unittest.mock import MagicMock, call, patch
 
 from sources.gmail_linkedin import _parse_email_for_jobs
 
@@ -47,68 +50,65 @@ class TestParseEmailForJobs:
         # Should extract jobs from HTML, not fail on multipart
         assert len(jobs) == 3
 
-    def test_parse_email_extracts_title(self, create_email_message, linkedin_email_html):
-        """Job title is extracted from link text."""
+    def test_parse_email_reads_each_jobs_own_card(self, create_email_message, linkedin_email_html):
+        """Title, company and location come from each job's own card, not from shared email text."""
+        msg = create_email_message(linkedin_email_html)
+
+        jobs = {j["url"].split("/")[-2]: j for j in _parse_email_for_jobs(msg)}
+
+        assert {k: (j["title"], j["company"], j["location"]) for k, j in jobs.items()} == {
+            "123456": ("Senior Software Engineer", "Google", "London, UK"),
+            "789012": ("Product Manager", "Microsoft", "London, UK (Hybrid)"),
+            "345678": ("Data Scientist", "Meta", "San Francisco, CA"),
+        }
+
+    def test_parse_email_ignores_similar_jobs_header(self, create_email_message, linkedin_email_html):
+        """The 'Jobs similar to <title> at <company>' header is not a job card."""
         msg = create_email_message(linkedin_email_html)
 
         jobs = _parse_email_for_jobs(msg)
 
-        assert any(j['title'] == "Senior Software Engineer" for j in jobs)
-        assert any(j['title'] == "Product Manager" for j in jobs)
+        assert all("999999" not in j["url"] for j in jobs)
+        assert all(j["title"] != "Jobs similar to" for j in jobs)
 
-    def test_parse_email_extracts_company(self, create_email_message, linkedin_email_html):
-        """Company name is extracted from email card."""
+    def test_parse_email_ignores_button_before_card(self, create_email_message, linkedin_email_html):
+        """An 'Apply now' link that precedes a job's card does not become its title."""
         msg = create_email_message(linkedin_email_html)
 
         jobs = _parse_email_for_jobs(msg)
 
-        assert any(j['company'] == "Google" for j in jobs)
-        assert any(j['company'] == "Microsoft" for j in jobs)
-
-    def test_parse_email_extracts_location(self, create_email_message, linkedin_email_html):
-        """Location is extracted from email card."""
-        msg = create_email_message(linkedin_email_html)
-
-        jobs = _parse_email_for_jobs(msg)
-
-        locations = [j['location'] for j in jobs]
-        assert "London, UK" in locations
-        assert "San Francisco, CA" in locations
+        assert "Apply now" not in [j["title"] for j in jobs]
+        assert len(jobs) == 3  # one stub per job, however many links point at it
 
     def test_parse_email_requires_linkedin_url(self, create_email_message):
-        """Only links matching linkedin.com/jobs/view/ are considered job links."""
-        html = """
-        <html>
-        <body>
-            <a href="https://www.linkedin.com/jobs/view/123/">Valid Job</a>
-            <a href="https://www.linkedin.com/feed/">Not a Job</a>
-            <a href="https://www.google.com/">External Link</a>
-        </body>
-        </html>
-        """
+        """A card only counts when its link is a linkedin.com /jobs/view/<id> URL."""
+        card = '<a href="{}"><span>Quant Dev</span><p>Acme · London</p></a>'
+        html = "<html><body>" + "".join(card.format(u) for u in (
+            "https://www.linkedin.com/jobs/view/123/",
+            "https://www.linkedin.com/feed/",
+            "https://www.example.com/jobs/view/456/",
+        )) + "</body></html>"
         msg = create_email_message(html)
 
         jobs = _parse_email_for_jobs(msg)
 
-        assert len(jobs) == 1
-        assert "view/123/" in jobs[0]['url']
+        assert [j["url"] for j in jobs] == ["https://www.linkedin.com/jobs/view/123/"]
 
-    def test_parse_email_strips_middle_dot_from_title(self, create_email_message):
-        """LinkedIn emails sometimes concatenate 'Title · Company · Location' without line breaks."""
-        html = """
-        <html><body>
-            <div><a href="https://www.linkedin.com/jobs/view/555/">Senior Quant Dev · Goldman Sachs · London</a></div>
-        </body></html>
-        """
+    def test_parse_email_warns_when_job_links_have_no_cards(self, create_email_message, caplog):
+        """Job links without any card mean the layout changed: logged at WARNING, no jobs taken."""
+        html = """<html><body>
+            <a href="https://www.linkedin.com/jobs/view/123/">Quant Dev at Acme in London</a>
+        </body></html>"""
         msg = create_email_message(html)
 
-        jobs = _parse_email_for_jobs(msg)
+        with caplog.at_level(logging.WARNING):
+            jobs = _parse_email_for_jobs(msg)
 
-        assert len(jobs) == 1
-        assert jobs[0]["title"] == "Senior Quant Dev"
+        assert jobs == []
+        assert any(r.levelno == logging.WARNING and "no job cards" in r.getMessage() for r in caplog.records)
 
 
-FAKE_ENV = {"GMAIL_USER": "test@gmail.com", "GMAIL_APP_PASSWORD": "testpassword"}
+FAKE_ENV = {"GMAIL_USER": "test@example.com", "GMAIL_APP_PASSWORD": "testpassword"}
 
 
 class TestFetchJobsIMAP:
@@ -184,7 +184,7 @@ class TestFetchJobsIMAP:
             jobs = fetch_jobs()
             assert jobs == []
 
-    @patch.dict('os.environ', {"GMAIL_USER": "test@gmail.com", "GMAIL_APP_PASSWORD": "abcd efgh ijkl mnop"})
+    @patch.dict('os.environ', {"GMAIL_USER": "test@example.com", "GMAIL_APP_PASSWORD": "abcd efgh ijkl mnop"})
     @patch('sources.gmail_linkedin.imaplib.IMAP4_SSL')
     def test_fetch_jobs_strips_spaces_from_app_password(self, mock_imap_class, mock_imap_connection):
         """App password spaces are stripped before IMAP login (Google formats them as 'xxxx xxxx xxxx xxxx')."""
@@ -231,14 +231,15 @@ class TestFetchJobsIMAP:
     @patch.dict('os.environ', FAKE_ENV)
     @patch('sources.gmail_linkedin.imaplib.IMAP4_SSL')
     @patch('sources.gmail_linkedin._fetch_job_description')
-    def test_fetch_jobs_enriches_company_and_location(self, mock_fetch_desc, mock_imap_class, mock_imap_connection, linkedin_email_html, create_email_message):
-        """Non-empty company/location from description fetch overwrite the email stub values."""
+    def test_fetch_jobs_prefers_posting_over_email_card(self, mock_fetch_desc, mock_imap_class, mock_imap_connection, linkedin_email_html, create_email_message):
+        """Non-empty title/company/location from the posting overwrite the email card's values."""
         mock_imap = mock_imap_connection
         mock_imap_class.return_value = mock_imap
         test_msg = create_email_message(linkedin_email_html)
         mock_imap.fetch.return_value = ('OK', [(None, test_msg.as_bytes())])
         mock_fetch_desc.return_value = {
             "content": "Full job description",
+            "title": "Research Engineer",
             "company": "DeepMind",
             "location": "Zurich",
         }
@@ -246,89 +247,171 @@ class TestFetchJobsIMAP:
         from sources.gmail_linkedin import fetch_jobs
         jobs = fetch_jobs()
 
-        assert len(jobs) > 0
-        assert all(j["company"] == "DeepMind" for j in jobs)
-        assert all(j["location"] == "Zurich" for j in jobs)
+        assert len(jobs) == 3
+        assert all((j["title"], j["company"], j["location"]) == ("Research Engineer", "DeepMind", "Zurich")
+                   for j in jobs)
+
+    @patch.dict('os.environ', FAKE_ENV)
+    @patch('sources.gmail_linkedin.imaplib.IMAP4_SSL')
+    @patch('sources.gmail_linkedin._fetch_job_description')
+    def test_fetch_jobs_keeps_email_card_when_fetch_fails(self, mock_fetch_desc, mock_imap_class, mock_imap_connection, linkedin_email_html, create_email_message):
+        """With nothing from the posting, the email card's title/company/location are kept."""
+        mock_imap = mock_imap_connection
+        mock_imap_class.return_value = mock_imap
+        mock_imap.fetch.return_value = ('OK', [(None, create_email_message(linkedin_email_html).as_bytes())])
+        mock_fetch_desc.return_value = {"content": "", "title": "", "company": "", "location": ""}
+
+        from sources.gmail_linkedin import fetch_jobs
+        jobs = {j["url"].split("/")[-2]: j for j in fetch_jobs()}
+
+        assert (jobs["123456"]["title"], jobs["123456"]["company"], jobs["123456"]["location"]) == (
+            "Senior Software Engineer", "Google", "London, UK")
+        assert jobs["123456"]["content"] == ""
+
+    @patch.dict('os.environ', FAKE_ENV)
+    @patch('sources.gmail_linkedin.imaplib.IMAP4_SSL')
+    @patch('sources.gmail_linkedin._fetch_job_description')
+    def test_fetch_jobs_paces_description_requests(self, mock_fetch_desc, mock_imap_class, mock_imap_connection, linkedin_email_html, create_email_message, no_sleep):
+        """Description requests are spaced _PACE_SECS apart (none before the first)."""
+        mock_imap = mock_imap_connection
+        mock_imap_class.return_value = mock_imap
+        mock_imap.fetch.return_value = ('OK', [(None, create_email_message(linkedin_email_html).as_bytes())])
+        mock_fetch_desc.return_value = {"content": "JD", "company": "", "location": ""}
+
+        from sources.gmail_linkedin import fetch_jobs, _PACE_SECS
+        jobs = fetch_jobs()
+
+        assert len(jobs) > 1
+        assert no_sleep.call_args_list == [call(_PACE_SECS)] * (len(jobs) - 1)
+
+
+# Trimmed from a real guest API response. The applicant-count element also carries
+# --bullet; it is placed before the location here so the test proves it is excluded.
+GUEST_JOB_HTML = """
+<section class="top-card-layout">
+  <h2 class="top-card-layout__title topcard__title">Senior Lead Software Engineer</h2>
+  <a class="topcard__org-name-link topcard__flavor--black-link" href="https://uk.linkedin.com/company/x">
+    Archer
+  </a>
+  <figure class="num-applicants__figure topcard__flavor--metadata topcard__flavor--bullet">
+    <figcaption class="num-applicants__caption">Over 200 applicants</figcaption>
+  </figure>
+  <span class="topcard__flavor topcard__flavor--bullet">
+    London, England, United Kingdom
+  </span>
+</section>
+<div class="show-more-less-html__markup">
+  <p>Build   market risk</p><ul><li>systems.</li></ul>
+</div>
+"""
+
+
+def _resp(status: int, text: str = "") -> MagicMock:
+    r = MagicMock()
+    r.status_code = status
+    r.text = text
+    return r
+
+
+@pytest.fixture(autouse=True)
+def no_sleep():
+    """Skip real pacing/backoff sleeps in every test; request by name to assert on them."""
+    with patch("sources.gmail_linkedin.time.sleep") as mock_sleep:
+        yield mock_sleep
 
 
 class TestFetchJobDescription:
-    """Tests for _fetch_job_description() sync wrapper."""
+    """Tests for _fetch_job_description() — LinkedIn guest job API with retry."""
 
-    def test_returns_data_from_async(self):
-        """Sync wrapper returns result from the async fetch."""
-        with patch("sources.gmail_linkedin._fetch_description_async", new_callable=AsyncMock) as mock_async:
-            mock_async.return_value = {"content": "Build algos.", "company": "HSBC", "location": "London"}
+    URL = "https://www.linkedin.com/jobs/view/4495699718/"
+
+    def test_returns_content_company_location(self, no_sleep):
+        """Happy path: description, company, and location are parsed from the guest API."""
+        with patch("sources.gmail_linkedin.requests.get", return_value=_resp(200, GUEST_JOB_HTML)) as mock_get:
             from sources.gmail_linkedin import _fetch_job_description
-            result = _fetch_job_description("https://www.linkedin.com/jobs/view/999/")
-        assert result["content"] == "Build algos."
-        assert result["company"] == "HSBC"
+            result = _fetch_job_description(self.URL)
 
-    def test_exception_returns_empty_dict(self):
-        """Exception in async fetch returns safe empty dict without raising."""
-        with patch("sources.gmail_linkedin._fetch_description_async", new_callable=AsyncMock) as mock_async:
-            mock_async.side_effect = Exception("network error")
+        assert mock_get.call_args.args[0] == "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/4495699718"
+        assert result == {
+            "content": "Build market risk systems.",
+            "title": "Senior Lead Software Engineer",
+            "company": "Archer",
+            "location": "London, England, United Kingdom",
+        }
+        no_sleep.assert_not_called()
+
+    def test_retries_throttled_request_then_succeeds(self, no_sleep):
+        """429 and 999 are retried with backoff until a 200 arrives."""
+        responses = [_resp(429), _resp(999), _resp(200, GUEST_JOB_HTML)]
+        with patch("sources.gmail_linkedin.requests.get", side_effect=responses) as mock_get:
+            from sources.gmail_linkedin import _fetch_job_description, _RETRY_DELAYS_SECS
+            result = _fetch_job_description(self.URL)
+
+        assert result["content"] == "Build market risk systems."
+        assert mock_get.call_count == 3
+        assert no_sleep.call_args_list == [call(d) for d in _RETRY_DELAYS_SECS[:2]]
+
+    def test_retries_network_error_then_succeeds(self):
+        """A timeout or connection error is retried like a throttled response."""
+        responses = [requests.Timeout("read timed out"), _resp(200, GUEST_JOB_HTML)]
+        with patch("sources.gmail_linkedin.requests.get", side_effect=responses):
             from sources.gmail_linkedin import _fetch_job_description
-            result = _fetch_job_description("https://www.linkedin.com/jobs/view/999/")
-        assert result == {"content": "", "company": "", "location": ""}
+            result = _fetch_job_description(self.URL)
 
+        assert result["company"] == "Archer"
 
-class TestFetchDescriptionAsync:
-    """Tests for _fetch_description_async() LinkedIn Playwright scraper."""
+    def test_gives_up_after_all_retries_and_warns(self, caplog):
+        """Persistent throttling returns empty data and logs a WARNING naming the URL and status."""
+        with patch("sources.gmail_linkedin.requests.get", return_value=_resp(429)) as mock_get:
+            from sources.gmail_linkedin import _fetch_job_description, _RETRY_DELAYS_SECS
+            with caplog.at_level(logging.WARNING):
+                result = _fetch_job_description(self.URL)
 
-    def _make_playwright_mock(self):
-        mock_browser = AsyncMock()
-        mock_context = AsyncMock()
-        mock_page = AsyncMock()
-        mock_p = AsyncMock()
-        mock_browser.new_context.return_value = mock_context
-        mock_context.new_page.return_value = mock_page
-        return mock_p, mock_browser, mock_context, mock_page
+        assert result == {"content": "", "title": "", "company": "", "location": ""}
+        assert mock_get.call_count == 1 + len(_RETRY_DELAYS_SECS)
+        assert any(r.levelno == logging.WARNING and self.URL in r.message and "HTTP 429" in r.message
+                   for r in caplog.records)
 
-    @pytest.mark.asyncio
-    async def test_returns_content_company_location(self):
-        """Happy path: extracts description, company, and location from the page."""
-        with patch("sources.gmail_linkedin.async_playwright") as mock_pw:
-            mock_p, mock_browser, mock_context, mock_page = self._make_playwright_mock()
-            mock_pw.return_value.__aenter__.return_value = mock_p
-            mock_p.chromium.launch.return_value = mock_browser
-            mock_page.evaluate.return_value = {
-                "description": "Build execution algorithms.",
-                "company": "Goldman Sachs",
-                "location": "London",
-            }
+    def test_non_retryable_status_warns_without_retry(self, no_sleep, caplog):
+        """A 404 (posting removed) is not retried, and is logged at WARNING."""
+        with patch("sources.gmail_linkedin.requests.get", return_value=_resp(404)) as mock_get:
+            from sources.gmail_linkedin import _fetch_job_description
+            with caplog.at_level(logging.WARNING):
+                result = _fetch_job_description(self.URL)
 
-            from sources.gmail_linkedin import _fetch_description_async
-            result = await _fetch_description_async("https://www.linkedin.com/jobs/view/123/")
+        assert result["content"] == ""
+        assert mock_get.call_count == 1
+        no_sleep.assert_not_called()
+        assert any(r.levelno == logging.WARNING and "HTTP 404" in r.message for r in caplog.records)
 
-        assert result["content"] == "Build execution algorithms."
-        assert result["company"] == "Goldman Sachs"
-        assert result["location"] == "London"
+    def test_missing_description_warns(self, caplog):
+        """A 200 response without the description element is logged at WARNING."""
+        html = '<a class="topcard__org-name-link">Archer</a>'
+        with patch("sources.gmail_linkedin.requests.get", return_value=_resp(200, html)):
+            from sources.gmail_linkedin import _fetch_job_description
+            with caplog.at_level(logging.WARNING):
+                result = _fetch_job_description(self.URL)
 
-    @pytest.mark.asyncio
-    async def test_playwright_error_returns_empty_dict(self):
-        """Playwright launch failure returns safe empty dict without raising."""
-        with patch("sources.gmail_linkedin.async_playwright") as mock_pw:
-            mock_pw.return_value.__aenter__.side_effect = Exception("Browser launch failed")
+        assert result == {"content": "", "title": "", "company": "Archer", "location": ""}
+        assert any(r.levelno == logging.WARNING and "No description" in r.message for r in caplog.records)
 
-            from sources.gmail_linkedin import _fetch_description_async
-            result = await _fetch_description_async("https://www.linkedin.com/jobs/view/123/")
+    def test_url_without_job_id_warns_without_request(self, caplog):
+        """A URL with no /jobs/view/<id> segment is logged and never requested."""
+        with patch("sources.gmail_linkedin.requests.get") as mock_get:
+            from sources.gmail_linkedin import _fetch_job_description
+            with caplog.at_level(logging.WARNING):
+                result = _fetch_job_description("https://www.linkedin.com/jobs/search/")
 
-        assert result == {"content": "", "company": "", "location": ""}
+        assert result["content"] == ""
+        mock_get.assert_not_called()
+        assert any(r.levelno == logging.WARNING for r in caplog.records)
 
-    @pytest.mark.asyncio
-    async def test_content_truncated_to_max_chars(self):
+    def test_content_truncated_to_max_chars(self):
         """Description longer than JOB_CONTENT_MAX_CHARS is truncated."""
-        with patch("sources.gmail_linkedin.async_playwright") as mock_pw:
-            mock_p, mock_browser, mock_context, mock_page = self._make_playwright_mock()
-            mock_pw.return_value.__aenter__.return_value = mock_p
-            mock_p.chromium.launch.return_value = mock_browser
-            mock_page.evaluate.return_value = {
-                "description": "x" * 10000,
-                "company": "",
-                "location": "",
-            }
+        html = f'<div class="show-more-less-html__markup">{"x" * 10000}</div>'
+        with patch("sources.gmail_linkedin.requests.get", return_value=_resp(200, html)):
+            from sources.gmail_linkedin import _fetch_job_description
+            from config import JOB_CONTENT_MAX_CHARS
+            result = _fetch_job_description(self.URL)
 
-            from sources.gmail_linkedin import _fetch_description_async
-            result = await _fetch_description_async("https://www.linkedin.com/jobs/view/123/")
-
-        assert len(result["content"]) == 6000
+        assert len(result["content"]) == JOB_CONTENT_MAX_CHARS

@@ -12,6 +12,13 @@ from config import (
 )
 
 _client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY", ""))
+logger = logging.getLogger(__name__)
+
+# Every source leaves a job's content empty when its description fetch fails. Such a job is
+# not sent to the model, which would score it on its title alone: it is returned as failed
+# ("Manual review needed", which scripts/reassess_failed.py re-fetches) with its reasoning
+# starting with this tag, so these rows can be found in the sheet.
+EMPTY_JD_TAG = "[EMPTY JD]"
 
 _LABEL_RANK = {"Skip": 0, "Maybe": 1, "Apply": 2}
 # The Profile tab asks the model to start the reasoning with this marker for roles that
@@ -49,6 +56,11 @@ def assess_fit(job: dict, profile: str) -> dict:
         Dict with keys: role_summary, required_quals_evidence, unmet_required_quals, fit_score,
         key_strengths, key_gaps, recommendation, reasoning
     """
+
+    if not (job.get("content") or "").strip():
+        reason = f"{EMPTY_JD_TAG} No job description retrieved — not sent for assessment"
+        logger.warning("[assessor] %s: %s", job["title"], reason)
+        return _failed_result(reason)
 
     title_lower = job["title"].lower()
     hints = [
@@ -157,12 +169,17 @@ JOB DESCRIPTION:
         return result
 
     except Exception as e:
-        logging.getLogger(__name__).error("[assessor] Failed to assess %s: %s", job['title'], e)
-        return {
-            "assessment_failed": True,
-            "fit_score": 0,
-            "key_strengths": "Assessment failed",
-            "key_gaps": "Assessment failed",
-            "recommendation": "Manual review needed",
-            "reasoning": str(e)
-        }
+        logger.error("[assessor] Failed to assess %s: %s", job['title'], e)
+        return _failed_result(str(e))
+
+
+def _failed_result(reason: str) -> dict:
+    """Result for a role that was not assessed; listed in the digest's Assessment Failed banner."""
+    return {
+        "assessment_failed": True,
+        "fit_score": 0,
+        "key_strengths": "Assessment failed",
+        "key_gaps": "Assessment failed",
+        "recommendation": "Manual review needed",
+        "reasoning": reason,
+    }

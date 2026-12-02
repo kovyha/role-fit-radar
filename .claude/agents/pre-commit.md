@@ -29,10 +29,12 @@ If any test fails, list the test name and the failure message.
 
 ### Step 4 — Secrets and personal data scan
 ```bash
-git diff --cached | grep -iE '(@gmail\.com|@googlemail\.com|AKIA[0-9A-Z]{16}|sk-ant-|AIza|-----BEGIN (RSA |EC )?PRIVATE KEY)' && echo "BLOCKED: personal data or secrets detected" || true
+git diff --cached | grep -E '^\+' | grep -iE '(@gmail\.com|@googlemail\.com|AKIA[0-9A-Z]{16}|sk[-]ant-|AI[z]a|-----BEGIN (RSA |EC )?PRIVATE KEY)' && echo "BLOCKED: personal data or secrets detected" || true
 git diff --cached --name-only | grep -E '^(\.env|debug_gmail_efc\.py|.*service.?account.*\.json)$' && echo "BLOCKED: sensitive file staged" || true
 ```
 If either check prints a BLOCKED line, this is a hard stop.
+The content scan reads added lines only (`^\+`): context and deleted lines are already in history, so they can't introduce a secret, and scanning them blocked commits that removed one.
+Bracketed characters (`sk[-]ant-`, `AI[z]a`) match the same text but keep the pattern line from matching itself when this file changes.
 
 ### Step 5 — Test coverage
 ```bash

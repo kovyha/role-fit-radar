@@ -1,25 +1,46 @@
 # gmail_linkedin.py
 # Fetches LinkedIn job alerts from Gmail via IMAP and extracts job listings.
-# Each email contains job cards; we parse the HTML to extract URLs and titles.
-# For each LinkedIn job, we fetch the full description via Playwright (headless).
+# Each email contains job cards; we parse them for URL, title, company and location
+# (see _parse_email_for_jobs). For each new job, we fetch the full description from
+# LinkedIn's public guest job API (plain HTTP, no login); its title, company and
+# location replace the email's when present.
+#
+# LinkedIn rate-limits anonymous traffic with HTTP 429 (or its own 999). The public
+# /jobs/view/ page answers a throttled request by redirecting to the login wall, so
+# loading it in a browser silently produced empty descriptions. The guest API is a
+# single request per job, and a 429 there is explicit, so we pace requests and
+# retry with backoff.
 
 import email
 import email.message
+from email.header import decode_header, make_header
 import imaplib
 import logging
 import os
 import re
+import time
 
+import requests
 from bs4 import BeautifulSoup
-from playwright.async_api import async_playwright
 
 from config import (
     LINKEDIN_LABEL, LINKEDIN_EMAIL_FROM, GMAIL_IMAP_HOST, LINKEDIN_TITLE_SUFFIXES,
-    JOB_CONTENT_MAX_CHARS,
-    PLAYWRIGHT_PAGE_TIMEOUT_MS, PLAYWRIGHT_SELECTOR_TIMEOUT_MS, PLAYWRIGHT_FALLBACK_WAIT_MS,
+    JOB_CONTENT_MAX_CHARS, REQUEST_TIMEOUT_SECS,
 )
 
 logger = logging.getLogger(__name__.rsplit(".", 1)[-1])
+
+_GUEST_JOB_API = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{job_id}"
+_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    ),
+}
+_CARD_SEPARATOR = " · "           # between company and location on a job card's second line
+_PACE_SECS = 1                    # pause between description requests
+_RETRY_DELAYS_SECS = (3, 10, 30)  # backoff before each retry of a throttled request
+_RETRY_STATUSES = {429, 999, 500, 502, 503, 504}  # 999 = LinkedIn's anti-bot response
 
 
 def fetch_jobs(seen_urls: set = None) -> list[dict]:
@@ -127,13 +148,15 @@ def fetch_jobs(seen_urls: set = None) -> list[dict]:
         # Step 6: Fetch descriptions only for the delta
         logger.info(f"{len(delta_jobs)} new job(s) to fetch descriptions for")
         for i, job in enumerate(delta_jobs, 1):
+            if i > 1:
+                time.sleep(_PACE_SECS)
             logger.info(f"Fetching description {i}/{len(delta_jobs)}: {job['title']}")
             page_data = _fetch_job_description(job["url"])
             job["content"] = page_data["content"]
-            if page_data["company"]:
-                job["company"] = page_data["company"]
-            if page_data["location"]:
-                job["location"] = page_data["location"]
+            # The posting itself is authoritative; the email card is the fallback
+            for key in ("title", "company", "location"):
+                if page_data.get(key):
+                    job[key] = page_data[key]
 
         logger.info(f"Done — {len(delta_jobs)} new job(s) from LinkedIn alerts")
         return delta_jobs
@@ -145,11 +168,20 @@ def fetch_jobs(seen_urls: set = None) -> list[dict]:
 
 def _parse_email_for_jobs(msg: email.message.Message) -> list[dict]:
     """
-    Parse LinkedIn job alert email and extract job listings.
-    Returns list of job stubs: {title, url, location, company}
-    """
-    jobs = []
+    Parse a LinkedIn job alert email into one job stub per job card.
 
+    The emails are table layouts in which each job has three links to /jobs/view/<id>:
+    its logo (no text), its card, and its title alone. Only the card carries both
+    lines needed here, the title and then "Company · Location (Workplace)":
+
+        Lead / Staff Forward Deployed Engineer (SVP)
+        Citi · London (Hybrid)
+
+    Any other link to a job is ignored: "Apply now" buttons, and the "Jobs similar to
+    <title> at <company>" header, which names the job the user viewed and has no card.
+
+    Returns list of job stubs: {title, url, location, company, department, content}
+    """
     # Get email body (HTML part)
     html_content = None
     if msg.is_multipart():
@@ -164,158 +196,101 @@ def _parse_email_for_jobs(msg: email.message.Message) -> list[dict]:
     if not html_content:
         return []
 
-    # Parse HTML with BeautifulSoup
     soup = BeautifulSoup(html_content, 'html.parser')
 
-    # Find all LinkedIn job view links
-    # Pattern: linkedin.com/jobs/view/JOBID or linkedin.com/jobs/view/JOBID/?...
+    jobs: dict[str, dict] = {}
+    has_job_links = False
     for link in soup.find_all('a', href=True):
         href = link['href']
+        # Direct and tracking-redirect variants (linkedin.com/comm/jobs/view/JOBID) both
+        # carry the job ID; rebuild the public URL, since /comm/ redirects need a login.
+        job_id_match = re.search(r'/jobs/view/(\d+)', href)
+        if 'linkedin.com' not in href or not job_id_match:
+            continue
+        has_job_links = True
+        job_url = f"https://www.linkedin.com/jobs/view/{job_id_match.group(1)}/"
+        if job_url in jobs:
+            continue
 
-        # Match direct and redirect variants:
-        #   linkedin.com/jobs/view/JOBID
-        #   linkedin.com/comm/jobs/view/JOBID  (tracking redirect)
-        if 'linkedin.com' in href and 'jobs/view/' in href:
-            # Normalise to canonical URL — /comm/jobs/view/ redirects require
-            # auth and time out; extract the job ID and rebuild the public URL.
-            job_id_match = re.search(r'/jobs/view/(\d+)', href)
-            if not job_id_match:
-                continue
-            job_url = f"https://www.linkedin.com/jobs/view/{job_id_match.group(1)}/"
+        lines = link.get_text(separator='\n', strip=True).splitlines()
+        if len(lines) < 2 or _CARD_SEPARATOR not in lines[1]:
+            continue  # not a card: logo, title-only link, header or button
 
-            # Extract title — LinkedIn emails sometimes nest company/location/status
-            # text inside the same <a> tag, concatenated without separators.
-            # Take only the first line of text, then strip known LinkedIn suffixes.
-            raw_text = link.get_text(separator='\n', strip=True)
-            title = raw_text.splitlines()[0].strip() if raw_text else ""
-            # Strip metadata that appears mid-string when there are no line breaks
-            if '·' in title:
-                title = title[:title.index('·')].strip()
-            for suffix in LINKEDIN_TITLE_SUFFIXES:
-                title = title.replace(suffix, '').strip()
-            if not title:
-                continue  # skip logo/image links that share the job URL but carry no text
+        title = lines[0]
+        for suffix in LINKEDIN_TITLE_SUFFIXES:
+            title = title.replace(suffix, '').strip()
+        company, _, location = lines[1].partition(_CARD_SEPARATOR)
+        jobs[job_url] = {
+            "title": title,
+            "url": job_url,
+            "location": location.strip(),
+            "company": company.strip(),
+            "department": "",
+            "content": "",  # filled from the posting in fetch_jobs
+        }
 
-            # Try to find company and location from the card container
-            # Don't pass unexpected kwargs to BeautifulSoup APIs — just find the nearest container tag
-            card = link.find_parent(['div', 'li', 'article'])
-            company = "Unknown"
-            location = "Unknown"
+    if has_job_links and not jobs:
+        subject = str(make_header(decode_header(msg.get("Subject", ""))))
+        logger.warning(f"LinkedIn email '{subject}' links to jobs but has no job cards — "
+                       f"its layout may have changed; no jobs taken from it")
 
-            if card:
-                # Look for company and location in the card
-                text = card.get_text(separator=' ')
-                # Normalize whitespace for more predictable matching
-                norm_text = ' '.join(text.split())
-
-                # Heuristic: find text after ' at ' for company, stopping at bullet or ' in '
-                at_idx = norm_text.lower().find(' at ')
-                if at_idx != -1:
-                    after_at = norm_text[at_idx + 4:]
-                    parts = re.split(r'\s*•\s*|\s+in\s+', after_at, maxsplit=1)
-                    if parts and parts[0].strip():
-                        company = parts[0].strip()
-
-                # Heuristic: find ' in ' for location
-                in_match = re.search(r'\bin\s+(.+?)(?:\s+•|\s*$)', norm_text, flags=re.IGNORECASE)
-                if in_match:
-                    location = in_match.group(1).strip()
-
-            jobs.append({
-                "title": title,
-                "url": job_url,
-                "location": location,
-                "company": company,
-                "department": "",
-                "content": ""  # Will be filled later
-            })
-
-    return jobs
+    return list(jobs.values())
 
 
 def _fetch_job_description(job_url: str) -> dict:
     """
-    Fetch full job description, company, and location from LinkedIn using Playwright.
-    Returns dict with content, company, location keys.
+    Fetch full job description, title, company, and location from LinkedIn's guest job API.
+    Throttled requests (see _RETRY_STATUSES) and network errors are retried with
+    backoff. Every failure is logged at WARNING so it reaches the digest.
+    Returns dict with content, title, company, location keys (empty strings on failure).
     """
-    try:
-        import asyncio
-        return asyncio.run(_fetch_description_async(job_url))
-    except Exception as e:
-        logger.error(f"Could not fetch description for {job_url}: {e}")
-        return {"content": "", "company": "", "location": ""}
+    empty = {"content": "", "title": "", "company": "", "location": ""}
+
+    job_id_match = re.search(r'/jobs/view/(\d+)', job_url)
+    if not job_id_match:
+        logger.warning(f"No job ID in LinkedIn URL, cannot fetch description: {job_url}")
+        return empty
+    api_url = _GUEST_JOB_API.format(job_id=job_id_match.group(1))
+
+    last_error = ""
+    for delay in (0, *_RETRY_DELAYS_SECS):
+        if delay:
+            time.sleep(delay)
+        try:
+            resp = requests.get(api_url, headers=_HEADERS, timeout=REQUEST_TIMEOUT_SECS)
+        except requests.RequestException as e:
+            last_error = f"{type(e).__name__}: {e}"
+            continue
+        if resp.status_code in _RETRY_STATUSES:
+            last_error = f"HTTP {resp.status_code}"
+            continue
+        if resp.status_code != 200:
+            logger.warning(f"Could not fetch description for {job_url}: HTTP {resp.status_code}")
+            return empty
+        return _parse_job_posting(resp.text, job_url)
+
+    attempts = 1 + len(_RETRY_DELAYS_SECS)
+    logger.warning(f"Could not fetch description for {job_url} after {attempts} attempts: {last_error}")
+    return empty
 
 
-async def _fetch_description_async(job_url: str) -> dict:
-    """
-    Async helper to fetch job description, company, and location using Playwright.
-    Extracts from JSON-LD structured data first, then falls back to CSS selectors.
-    """
-    try:
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True)
-            context = await browser.new_context()
-            page = await context.new_page()
-            await page.set_extra_http_headers({"User-Agent": (
-                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
-                'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-            )})
+def _parse_job_posting(html: str, job_url: str) -> dict:
+    """Extract description, title, company, and location from a guest job API response."""
+    soup = BeautifulSoup(html, 'html.parser')
 
-            await page.goto(job_url, wait_until='domcontentloaded', timeout=PLAYWRIGHT_PAGE_TIMEOUT_MS)
+    desc_el = soup.select_one('.show-more-less-html__markup')
+    title_el = soup.select_one('.topcard__title')
+    org_el = soup.select_one('a.topcard__org-name-link')
+    # Two spans carry --bullet: the location and the applicant count
+    loc_el = soup.select_one('.topcard__flavor--bullet:not(.num-applicants__figure)')
 
-            try:
-                await page.wait_for_selector('.show-more-less-html__markup, [data-test-id="jserp-job-details"]', timeout=PLAYWRIGHT_SELECTOR_TIMEOUT_MS)
-            except Exception:
-                await page.wait_for_timeout(PLAYWRIGHT_FALLBACK_WAIT_MS)
+    content = ' '.join(desc_el.get_text(' ', strip=True).split())[:JOB_CONTENT_MAX_CHARS] if desc_el else ""
+    if not content:
+        logger.warning(f"No description found in LinkedIn response for {job_url}")
 
-            data = await page.evaluate('''
-                () => {
-                    // JSON-LD structured data is the most reliable source
-                    let company = '', location = '';
-                    for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
-                        try {
-                            const d = JSON.parse(script.textContent);
-                            if (d['@type'] === 'JobPosting') {
-                                company = (d.hiringOrganization && d.hiringOrganization.name) || '';
-                                const loc = d.jobLocation;
-                                if (loc) {
-                                    const addr = loc.address || loc;
-                                    location = addr.addressLocality || addr.addressRegion || '';
-                                }
-                                break;
-                            }
-                        } catch(e) {}
-                    }
-                    // CSS selector fallbacks
-                    if (!company) {
-                        const el = document.querySelector('a.topcard__org-name-link') ||
-                                   document.querySelector('.company-name');
-                        company = el ? el.textContent.trim() : '';
-                    }
-                    if (!location) {
-                        const el = document.querySelector('.topcard__flavor--bullet');
-                        location = el ? el.textContent.trim() : '';
-                    }
-                    // Description
-                    const descEl = document.querySelector('.show-more-less-html__markup') ||
-                                   document.querySelector('[data-test-id="jserp-job-details"]') ||
-                                   document.querySelector('[class*="description"]');
-                    const description = descEl ? descEl.innerText : '';
-                    return { description, company, location };
-                }
-            ''')
-
-            await page.close()
-            await context.close()
-            await browser.close()
-
-            content = ' '.join((data.get('description') or '').split())[:JOB_CONTENT_MAX_CHARS]
-            return {
-                "content": content,
-                "company": (data.get('company') or '').strip(),
-                "location": (data.get('location') or '').strip(),
-            }
-
-    except Exception as e:
-        logger.error(f"Playwright error for {job_url}: {e}")
-        return {"content": "", "company": "", "location": ""}
+    return {
+        "content": content,
+        "title": title_el.get_text(strip=True) if title_el else "",
+        "company": org_el.get_text(strip=True) if org_el else "",
+        "location": loc_el.get_text(strip=True) if loc_el else "",
+    }

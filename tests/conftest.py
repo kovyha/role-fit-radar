@@ -91,28 +91,38 @@ def greenhouse_detail_3001():
     return {"id": 3001, "content": f"<p>{long_text}</p>"}
 
 
+def _linkedin_job_card(job_id: str, title: str, card_line: str) -> str:
+    """One job as LinkedIn's alert emails render it: logo link, then a card link wrapping
+    the title link and a "Company · Location" line, all pointing at the same job."""
+    url = f"https://www.linkedin.com/comm/jobs/view/{job_id}/?trackingId=t{job_id}&amp;trk=eml"
+    return f"""
+        <table><tbody><tr>
+          <td><a href="{url}"><img alt="logo"></a></td>
+          <td><a href="{url}"><table><tbody>
+            <tr><td><a href="{url}">{title}</a></td></tr>
+            <tr><td><p>{card_line}</p></td></tr>
+          </tbody></table></a></td>
+        </tr></tbody></table>"""
+
+
 @pytest.fixture
 def linkedin_email_html():
-    """Sample LinkedIn job alert email HTML body with job cards."""
-    return """
-    <html>
-    <body>
-    <div class="email-content">
-        <div class="job-card">
-            <a href="https://www.linkedin.com/jobs/view/123456/?trackingId=abc">Senior Software Engineer</a>
-            at Google • in London, UK
-        </div>
-        <div class="job-card">
-            <a href="https://www.linkedin.com/jobs/view/789012/?trackingId=def">Product Manager</a>
-            at Microsoft • in London, UK
-        </div>
-        <div class="job-card">
-            <a href="https://www.linkedin.com/jobs/view/345678/?trackingId=ghi">Data Scientist</a>
-            at Meta • in San Francisco, CA
-        </div>
-    </div>
-    </body>
-    </html>
+    """LinkedIn alert email body, structured like the real ones: a table layout with no
+    per-job <div>, one card per job, plus a "Jobs similar to" header for a job without a
+    card (999999) and an "Apply now" button placed before its job's card (123456)."""
+    return f"""
+    <html><body><div>
+    <table><tbody>
+      <tr><td><h1><a href="https://www.linkedin.com/comm/jobs/view/999999/?trk=hdr">
+        Jobs similar to <strong>Head of Execution</strong> at <strong>Citi</strong>
+      </a></h1></td></tr>
+      <tr><td><a href="https://www.linkedin.com/comm/jobs/view/123456/?trk=cta">Apply now</a></td></tr>
+      <tr><td>{_linkedin_job_card("123456", "Senior Software Engineer", "Google · London, UK")}</td></tr>
+      <tr><td>{_linkedin_job_card("789012", "Product Manager", "Microsoft · London, UK (Hybrid)")}</td></tr>
+      <tr><td>{_linkedin_job_card("345678", "Data Scientist", "Meta · San Francisco, CA")}</td></tr>
+      <tr><td><a href="https://www.linkedin.com/jobs/search/?keywords=quant">See all jobs</a></td></tr>
+    </tbody></table>
+    </div></body></html>
     """
 
 
