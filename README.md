@@ -91,6 +91,18 @@ In `config.py`, add to the `COMPANIES` list:
 {"name": "Balyasny", "source": "balyasny",
  "local_allowlist": TITLE_TERMS, "local_blocklist": TITLE_BLOCKLIST}
 
+# Workable ("account" is the slug in apply.workable.com/<account>):
+{"name": "Caxton Associates", "source": "workable", "account": "caxton",
+ "local_allowlist": TITLE_TERMS, "local_blocklist": TITLE_BLOCKLIST}
+
+# SAP SuccessFactors career site ("site" is the path segment in https://<host>/<site>/search/):
+{"name": "Nomura", "source": "successfactors", "host": "careers.nomura.com", "site": "Nomura",
+ "local_allowlist": TITLE_TERMS, "local_blocklist": TITLE_BLOCKLIST}
+
+# Citadel / Citadel Securities (Cloudflare-protected; loaded in a headless browser):
+{"name": "Citadel Securities", "source": "citadel", "domain": "www.citadelsecurities.com",
+ "local_allowlist": TITLE_TERMS, "local_blocklist": TITLE_BLOCKLIST}
+
 # Workday (wd1 subdomain — default):
 {"name": "BlackRock", "source": "workday", "tenant": "blackrock", "board": "BlackRock_Professional",
  "local_allowlist": TITLE_TERMS, "local_blocklist": TITLE_BLOCKLIST}
@@ -175,6 +187,9 @@ role-fit-radar/
 │   ├── oracle_hcm.py            # Oracle HCM Cloud career site fetcher
 │   ├── google_careers.py        # Google Careers (DeepMind etc.) page-embedded data fetcher
 │   ├── balyasny.py              # Balyasny careers site (Salesforce Aura Apex) fetcher
+│   ├── workable.py              # Workable job board API fetcher (Caxton etc.)
+│   ├── successfactors.py        # SAP SuccessFactors career site fetcher (Nomura etc.)
+│   ├── citadel.py               # Citadel / Citadel Securities careers fetcher (headless browser)
 │   ├── filters.py               # Shared title-relevance logic
 │   ├── file_mode.py             # File/URL loader for --file mode
 │   └── scraper.py               # Playwright scraper stub (future)
@@ -193,6 +208,9 @@ role-fit-radar/
 │   ├── test_oracle_hcm.py
 │   ├── test_google_careers.py
 │   ├── test_balyasny.py
+│   ├── test_workable.py
+│   ├── test_successfactors.py
+│   ├── test_citadel.py
 │   ├── test_main_dedup.py
 │   ├── test_main_source_issues.py
 │   ├── test_sheets.py

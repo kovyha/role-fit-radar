@@ -38,6 +38,9 @@ Tests use `unittest.mock` to avoid real network calls — safe to run locally at
 | `sources/ashby.py` | `tests/test_ashby.py` | Ashby ATS API fetch, title filtering, seen-URL skip, required fields |
 | `sources/eightfold.py` | `tests/test_eightfold.py` | Eightfold pagination, title filtering, HTML stripping, content truncation |
 | `sources/google_careers.py` | `tests/test_google_careers.py` | Google Careers embedded-data extraction, pagination, location/title filtering, seen-URL skip, HTTP error |
+| `sources/workable.py` | `tests/test_workable.py` | Workable list API paging by nextPage token, multi/hidden/remote locations, title filtering, seen-URL skip with no description call, list/description failures, description + requirements + benefits content |
+| `sources/successfactors.py` | `tests/test_successfactors.py` | SuccessFactors results-table parsing (facility/department variants), startrow paging to the label's total, "no results" page vs unrecognised page, title filtering, seen-URL skip, description and posting-date parsing |
+| `sources/citadel.py` | `tests/test_citadel.py` | Playwright listing (carousel cards ignored, Next-button paging with retry, count check), local location/title filtering, seen-URL skip, in-page description fetch, Cloudflare refusal stopping further fetches with one error, JSON-LD parsing |
 | `sources/balyasny.py` | `tests/test_balyasny.py` | Aura Apex guest calls (list + per-role description), multi-location matching, title filtering, seen-URL skip with no description call, HTTP / Aura-error / non-JSON failures, "Posted N Days Ago" → date, detail-URL building |
 | `sources/file_mode.py` | `tests/test_file_mode.py` | Google Doc URL export, URL dispatch by content-type, local file loading, directory scan, error skipping |
 

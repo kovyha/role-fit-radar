@@ -39,6 +39,9 @@ from sources.adzuna import fetch_jobs as adzuna_fetch
 from sources.tes import fetch_jobs as tes_fetch
 from sources.google_careers import fetch_jobs as google_careers_fetch
 from sources.balyasny import fetch_jobs as balyasny_fetch
+from sources.workable import fetch_jobs as workable_fetch
+from sources.successfactors import fetch_jobs as successfactors_fetch
+from sources.citadel import fetch_jobs as citadel_fetch
 from sheets import get_seen_urls, get_seen_title_company_keys, get_profile, append_jobs
 from assessor import assess_fit
 from gmail import send_summary
@@ -216,6 +219,12 @@ def _fetch_with_company_context(company: dict, seen_urls: set, allowlist, blockl
             return google_careers_fetch(company["org"], LOCATION_FILTER, seen_urls=seen_urls, allowlist=allowlist, blocklist=blocklist)
         elif source == "balyasny":
             return balyasny_fetch(LOCATION_FILTER, seen_urls=seen_urls, allowlist=allowlist, blocklist=blocklist)
+        elif source == "workable":
+            return workable_fetch(company["account"], LOCATION_FILTER, seen_urls=seen_urls, allowlist=allowlist, blocklist=blocklist)
+        elif source == "successfactors":
+            return successfactors_fetch(company["host"], company["site"], LOCATION_FILTER, seen_urls=seen_urls, allowlist=allowlist, blocklist=blocklist)
+        elif source == "citadel":
+            return citadel_fetch(company["domain"], LOCATION_FILTER, seen_urls=seen_urls, allowlist=allowlist, blocklist=blocklist)
         logger.warning(f"Unknown source '{source}' — not scanned")
         return None
     except Exception as e:
@@ -279,7 +288,7 @@ def main():
             # Step 5: Assess each new role
             assess_total = len(new_jobs)
             for assess_idx, job in enumerate(new_jobs, 1):
-                if company["source"] in ("greenhouse", "ashby", "eightfold", "workday", "higher", "oracle_hcm", "google_careers", "balyasny"):
+                if company["source"] in ("greenhouse", "ashby", "eightfold", "workday", "higher", "oracle_hcm", "google_careers", "balyasny", "workable", "successfactors", "citadel"):
                     job["company"] = company["name"]
                 title_key = f"{job.get('title', '').lower()}|{job.get('company', '').lower()}"
                 current_source = company["source"]

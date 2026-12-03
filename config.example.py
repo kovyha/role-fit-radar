@@ -107,6 +107,18 @@ COMPANIES = [
     # {"name": "Balyasny", "source": "balyasny",
     #  "local_allowlist": TITLE_TERMS, "local_blocklist": TITLE_BLOCKLIST},
 
+    # Workable ("account" is the slug in apply.workable.com/<account>):
+    # {"name": "Acme Capital", "source": "workable", "account": "acmecapital",
+    #  "local_allowlist": TITLE_TERMS, "local_blocklist": TITLE_BLOCKLIST},
+
+    # SAP SuccessFactors career site ("site" is the path segment in https://<host>/<site>/search/):
+    # {"name": "Acme Bank", "source": "successfactors", "host": "careers.acmebank.com", "site": "AcmeBank",
+    #  "local_allowlist": TITLE_TERMS, "local_blocklist": TITLE_BLOCKLIST},
+
+    # Citadel / Citadel Securities (Cloudflare-protected; loaded in a headless browser):
+    # {"name": "Citadel", "source": "citadel", "domain": "www.citadel.com",
+    #  "local_allowlist": TITLE_TERMS, "local_blocklist": TITLE_BLOCKLIST},
+
     # LinkedIn job alert emails (requires Gmail IMAP + LinkedIn job alert setup):
     {
         "name": "LinkedIn",
