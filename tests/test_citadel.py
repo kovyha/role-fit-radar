@@ -1,6 +1,8 @@
 import json
 from unittest.mock import patch, MagicMock, AsyncMock
 
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
 from sources.citadel import _job_posting, _parse_detail, fetch_jobs
 from bs4 import BeautifulSoup
 
@@ -36,32 +38,63 @@ INTERN = ("investment-trading-intern-europe", "Investment & Trading Intern (Euro
 HR = ("hr-business-partner-emea", "HR Business Partner (EMEA)", "London")
 
 
-class _FakePage:
-    """A browser page on the listing: Next clicks advance through `listing`; fetch() calls return `details`."""
+CHALLENGE = "<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>"
 
-    def __init__(self, listing, details=None, *, goto_error=None, stuck_clicks=0):
+
+class _FakeResponse:
+    def __init__(self, status):
+        self.status = status
+
+
+class _FakePage:
+    """A browser tab: on the listing, Next clicks advance through `listing`; goto() a role URL
+    shows `details[url]`, a (status, html) pair — or (status, challenge_html, html_once_cleared)."""
+
+    def __init__(self, listing, details=None, *, goto_error=None, stuck_clicks=0, listing_blocked=False):
         self.listing = listing
         self.idx = 0
         self.details = details or {}
         self.goto_error = goto_error
+        self.listing_blocked = listing_blocked
         self.stuck_clicks = stuck_clicks
         self.last_click_advanced = True
         self.clicks = 0
+        self.shown = None  # the role page in the tab; None while on the listing
         self.fetched = []
-        self.user_agents = []
+        self.user_agents = []  # one per browser.new_page() — each a fresh session
+        self.closed = 0
 
     async def goto(self, url, **kwargs):
-        if self.goto_error:
-            raise self.goto_error
+        if url.endswith("/careers/open-opportunities/"):
+            if self.goto_error:
+                raise self.goto_error
+            return _FakeResponse(403 if self.listing_blocked else 200)
+        self.fetched.append(url)
+        detail = self.details.get(url, (200, _detail()))
+        if isinstance(detail, Exception):
+            raise detail
+        self.shown = detail
+        return _FakeResponse(detail[0])
+
+    async def title(self):
+        html = self.shown[1] if self.shown else (CHALLENGE if self.listing_blocked else self.listing[self.idx])
+        heading = BeautifulSoup(html, "html.parser").title
+        return heading.get_text() if heading else ""
 
     async def wait_for_selector(self, selector, **kwargs):
-        pass
+        if self.shown is None:
+            if self.listing_blocked:
+                raise PlaywrightTimeoutError("Timeout 30000ms exceeded")
+            return
+        if len(self.shown) < 3:
+            raise PlaywrightTimeoutError("Timeout 30000ms exceeded")
+        self.shown = (200, self.shown[2])
 
     async def wait_for_timeout(self, ms):
         pass
 
     async def content(self):
-        return self.listing[self.idx]
+        return self.shown[1] if self.shown else self.listing[self.idx]
 
     def locator(self, selector):
         return _FakeNextButton(self)
@@ -71,16 +104,11 @@ class _FakePage:
             raise TimeoutError("Timeout 10000ms exceeded")
 
     async def evaluate(self, expression, arg=None):
-        if expression == "navigator.userAgent":
-            return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/145.0.7632.6 Safari/537.36"
-        self.fetched.append(arg)
-        detail = self.details.get(arg, (200, _detail()))
-        if isinstance(detail, Exception):
-            raise detail
-        return list(detail)
+        assert expression == "navigator.userAgent"
+        return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/145.0.7632.6 Safari/537.36"
 
     async def close(self):
-        pass
+        self.closed += 1
 
 
 class _FakeNextButton:
@@ -183,8 +211,18 @@ class TestFetchJobs:
         jobs, browser = _fetch(page)
 
         assert jobs == []
-        assert any(r.levelname == "ERROR" and "did not load" in r.getMessage() for r in caplog.records)
+        errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+        assert len(errors) == 1
+        assert "did not load" in errors[0] and "(TimeoutError; no response, page title" in errors[0]
         browser.close.assert_awaited_once()
+
+    def test_listing_stuck_on_challenge_reports_status_and_title(self, caplog):
+        jobs, _ = _fetch(_FakePage([_listing([QUANT_DEV])], listing_blocked=True))
+
+        assert jobs == []
+        errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+        assert len(errors) == 1
+        assert "(TimeoutError; HTTP 403, page title 'Just a moment...')" in errors[0]
 
     def test_required_fields(self):
         jobs, _ = _fetch(_FakePage([_listing([QUANT_DEV])]), allowlist=frozenset(), blocklist=frozenset())
@@ -202,7 +240,16 @@ class TestFetchJobs:
         _fetch(page, allowlist=frozenset(), blocklist=frozenset())
 
         sent = [ua for ua in page.user_agents if ua]
-        assert sent == ["Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.7632.6 Safari/537.36"]
+        assert sent and set(sent) == {"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.7632.6 Safari/537.36"}
+
+    def test_each_role_page_loaded_in_its_own_session(self):
+        page = _FakePage([_listing([QUANT_DEV, EXEC_TRADER])], details={_url(EXEC_TRADER): RuntimeError("net::ERR_ABORTED")})
+
+        _fetch(page, allowlist=frozenset(), blocklist=frozenset())
+
+        # user-agent probe + listing + one per role; the probe and every role session are closed
+        assert len(page.user_agents) == 4
+        assert page.closed == 3
 
     def test_clicks_through_every_page(self):
         page = _FakePage([_listing([QUANT_DEV, HR], total=3), _listing([EXEC_TRADER], total=3)])
@@ -251,14 +298,24 @@ class TestFetchJobs:
         errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
         assert errors == ["Role pages refused (HTTP 403) — 2 role(s) listed without a description; open them in a browser"]
 
-    def test_challenge_page_counts_as_refusal(self, caplog):
-        challenge = "<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>"
-        page = _FakePage([_listing([QUANT_DEV])], details={_url(QUANT_DEV): (200, challenge)})
+    def test_challenge_that_does_not_clear_counts_as_refusal(self, caplog):
+        page = _FakePage([_listing([QUANT_DEV, EXEC_TRADER])], details={_url(QUANT_DEV): (403, CHALLENGE)})
 
         jobs, _ = _fetch(page, allowlist=frozenset(), blocklist=frozenset())
 
-        assert jobs[0]["content"] == ""
-        assert any(r.levelname == "ERROR" and "refused (Cloudflare challenge)" in r.getMessage() for r in caplog.records)
+        assert [j["content"] for j in jobs] == ["", ""]
+        assert page.fetched == [_url(QUANT_DEV)]
+        errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+        assert errors == ["Role pages refused (Cloudflare challenge) — 2 role(s) listed without a description; open them in a browser"]
+
+    def test_challenge_that_clears_gives_the_role_page(self, caplog):
+        page = _FakePage([_listing([QUANT_DEV])], details={_url(QUANT_DEV): (403, CHALLENGE, _detail())})
+
+        jobs, _ = _fetch(page, allowlist=frozenset(), blocklist=frozenset())
+
+        assert jobs[0]["content"] == "Python Quantitative Developer\nLondon, New York\nBuild research tools."
+        assert jobs[0]["first_published"] == "2026-12-01"
+        assert not [r for r in caplog.records if r.levelno >= 30]
 
     def test_detail_fetch_exception_logged_as_error(self, caplog):
         page = _FakePage([_listing([QUANT_DEV])], details={_url(QUANT_DEV): RuntimeError("Execution context was destroyed")})

@@ -3,9 +3,10 @@
 # (www.citadelsecurities.com), which share one site design.
 #
 # Both sit behind Cloudflare, which refuses plain HTTP requests (403), so a headless browser
-# loads the listing; its JavaScript challenge clears in a second or two. Opening a role's page
-# as a new page load brings a fresh challenge that a headless browser does not get past, so
-# descriptions are fetched from inside the cleared listing page instead (same-origin fetch()).
+# loads the listing. A background check on that page then marks the browser session (its
+# cookies) as automated, and every later request from the session — a fetch() or a click
+# through to a role — gets a challenge a headless browser does not pass. So each role's page is
+# loaded in a fresh session of its own (browser.new_page() opens one), which is let through.
 # The browser's own user agent is sent, minus "Headless", so its claimed version and platform
 # match the real ones — a mismatch makes Cloudflare stricter.
 #
@@ -15,8 +16,8 @@
 #            the title (h3) and locations (p). The location filter is applied here rather than
 #            through the site's own filter, so a city slug the site doesn't know can't silently
 #            empty the list. The collected count is checked against the page's "Viewing N of M".
-#   Phase 2: /careers/details/<slug>/ — each new role's page HTML, fetched from the listing page
-#            1 s apart: the description text (main[data-career-details]) and datePosted from its
+#   Phase 2: /careers/details/<slug>/ — each new role's page, loaded 1 s apart, each in a fresh
+#            session: the description text (main[data-career-details]) and datePosted from its
 #            JobPosting JSON-LD block.
 
 import asyncio
@@ -26,7 +27,7 @@ import re
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
-from playwright.async_api import async_playwright
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
 
 from config import (
     JOB_CONTENT_MAX_CHARS, PLAYWRIGHT_PAGE_TIMEOUT_MS, PLAYWRIGHT_SELECTOR_TIMEOUT_MS,
@@ -45,7 +46,6 @@ _COUNT = "[data-careers-listing-count]"
 _DETAIL = "main[data-career-details]"
 # True once the listing's first card is no longer the one shown before "Next page" was clicked.
 _PAGE_TURNED = "([sel, href]) => { const a = document.querySelector(sel); return !!a && a.href !== href; }"
-_FETCH_HTML = "async (url) => { const r = await fetch(url, {credentials: 'include'}); return [r.status, await r.text()]; }"
 _CHALLENGE_MARKER = "Just a moment"  # Cloudflare's interstitial page title
 
 _MAX_PAGES = 50  # 500 roles — a safety stop in case the Next button never disables
@@ -80,8 +80,8 @@ async def _fetch_jobs_async(domain: str, location_filter: str, seen_urls: set, a
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
         try:
-            page = await browser.new_page(user_agent=await _genuine_user_agent(browser))
-            cards = await _collect_cards(page, base)
+            user_agent = await _genuine_user_agent(browser)
+            cards = await _collect_cards(await browser.new_page(user_agent=user_agent), base)
 
             candidates = []
             for job in cards:
@@ -106,7 +106,7 @@ async def _fetch_jobs_async(domain: str, location_filter: str, seen_urls: set, a
                 if not refused:
                     if i:
                         await asyncio.sleep(_DETAIL_PACING_SECS)
-                    job["content"], job["first_published"], refused = await _fetch_detail(page, job["url"], job["title"])
+                    job["content"], job["first_published"], refused = await _fetch_detail(browser, user_agent, job["url"], job["title"])
                 results.append(job)
             if refused:
                 missing = sum(1 for job in results if not job["content"])
@@ -131,14 +131,15 @@ async def _genuine_user_agent(browser) -> str:
 async def _collect_cards(page, base: str) -> list[dict]:
     """Load the listing and click through its pages; return every role card, or [] (error logged) if it won't load."""
     url = base + LISTING_PATH
+    response = None
     try:
-        await page.goto(url, wait_until="load", timeout=PLAYWRIGHT_PAGE_TIMEOUT_MS)
+        response = await page.goto(url, wait_until="load", timeout=PLAYWRIGHT_PAGE_TIMEOUT_MS)
         await page.wait_for_selector(_CARD, timeout=PLAYWRIGHT_PAGE_TIMEOUT_MS)  # also waits out the challenge
         # The cards are server-rendered, so they show before the page's scripts attach the Next
         # button's handler and before Cloudflare's background check completes: let both finish.
         await page.wait_for_timeout(PLAYWRIGHT_FALLBACK_WAIT_MS)
     except Exception as e:  # Playwright raises its own error types; any of them means no listing
-        logger.error(f"Job listing did not load at {url} ({type(e).__name__}) — Cloudflare challenge not passed or page layout changed")
+        logger.error(f"Job listing did not load at {url} ({type(e).__name__}; {await _page_state(page, response)}) — Cloudflare challenge not passed or page layout changed")
         return []
 
     cards: dict[str, dict] = {}
@@ -161,6 +162,16 @@ async def _collect_cards(page, base: str) -> list[dict]:
     if expected is not None and len(cards) < expected:
         logger.warning(f"Collected {len(cards)} of the {expected} listed roles — paging may have changed")
     return list(cards.values())
+
+
+async def _page_state(page, response) -> str:
+    """What the tab got, for an error message: the page load's HTTP status and the current page title."""
+    status = f"HTTP {response.status}" if response else "no response"
+    try:
+        title = await page.title()
+    except Exception:  # the page may be mid-navigation (a challenge reloading)
+        title = "unknown"
+    return f"{status}, page title '{title}'"
 
 
 async def _turn_page(page, next_button, first_url: str) -> bool:
@@ -202,22 +213,29 @@ def _listing_total(html: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-async def _fetch_detail(page, url: str, title: str) -> tuple[str, str | None, str | None]:
-    """Fetch one role's page HTML from inside the listing page.
+async def _fetch_detail(browser, user_agent: str, url: str, title: str) -> tuple[str, str | None, str | None]:
+    """Load one role's page in a fresh browser session (closed afterwards).
 
     Returns (description, 'YYYY-MM-DD' or None, refusal). refusal names why the site refused the
     page (an HTTP status or Cloudflare's challenge) and is None otherwise; the caller reports it.
     Any other failure is logged here and returns ('', None, None).
     """
+    page = await browser.new_page(user_agent=user_agent)
     try:
-        status, html = await page.evaluate(_FETCH_HTML, url)
+        response = await page.goto(url, wait_until="load", timeout=PLAYWRIGHT_PAGE_TIMEOUT_MS)
+        if _CHALLENGE_MARKER in await page.title():
+            try:  # a challenge that clears reloads into the role's page
+                await page.wait_for_selector(_DETAIL, timeout=PLAYWRIGHT_PAGE_TIMEOUT_MS)
+            except PlaywrightTimeoutError:
+                return "", None, "Cloudflare challenge"
+        elif response and response.status != 200:
+            return "", None, f"HTTP {response.status}"
+        html = await page.content()
     except Exception as e:  # Playwright raises its own error types; any of them means no description
-        logger.error(f"Failed to fetch the page for '{title}' ({type(e).__name__}: {e})")
+        logger.error(f"Failed to load the page for '{title}' ({type(e).__name__}: {e})")
         return "", None, None
-    if status != 200:
-        return "", None, f"HTTP {status}"
-    if _CHALLENGE_MARKER in html[:5000]:
-        return "", None, "Cloudflare challenge"
+    finally:
+        await page.close()
     content, posted = _parse_detail(html)
     if not content:
         logger.warning(f"No description found for '{title}' — page layout may have changed")
