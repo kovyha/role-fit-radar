@@ -103,6 +103,10 @@ COMPANIES = [
     # {"name": "Acme Corp", "source": "higher",
     #  "local_allowlist": TITLE_TERMS, "local_blocklist": TITLE_BLOCKLIST},
 
+    # Balyasny (bamfunds.com careers — its own Salesforce site, no tenant/board params needed):
+    # {"name": "Balyasny", "source": "balyasny",
+    #  "local_allowlist": TITLE_TERMS, "local_blocklist": TITLE_BLOCKLIST},
+
     # LinkedIn job alert emails (requires Gmail IMAP + LinkedIn job alert setup):
     {
         "name": "LinkedIn",

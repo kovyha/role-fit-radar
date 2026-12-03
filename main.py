@@ -38,6 +38,7 @@ from sources.wfh_hub import fetch_jobs as wfh_hub_fetch
 from sources.adzuna import fetch_jobs as adzuna_fetch
 from sources.tes import fetch_jobs as tes_fetch
 from sources.google_careers import fetch_jobs as google_careers_fetch
+from sources.balyasny import fetch_jobs as balyasny_fetch
 from sheets import get_seen_urls, get_seen_title_company_keys, get_profile, append_jobs
 from assessor import assess_fit
 from gmail import send_summary
@@ -213,6 +214,8 @@ def _fetch_with_company_context(company: dict, seen_urls: set, allowlist, blockl
             return tes_fetch(LOCATION_FILTER, seen_urls=seen_urls, search_terms=company.get("search_terms", frozenset()), allowlist=allowlist, blocklist=blocklist)
         elif source == "google_careers":
             return google_careers_fetch(company["org"], LOCATION_FILTER, seen_urls=seen_urls, allowlist=allowlist, blocklist=blocklist)
+        elif source == "balyasny":
+            return balyasny_fetch(LOCATION_FILTER, seen_urls=seen_urls, allowlist=allowlist, blocklist=blocklist)
         logger.warning(f"Unknown source '{source}' — not scanned")
         return None
     except Exception as e:
@@ -276,7 +279,7 @@ def main():
             # Step 5: Assess each new role
             assess_total = len(new_jobs)
             for assess_idx, job in enumerate(new_jobs, 1):
-                if company["source"] in ("greenhouse", "ashby", "eightfold", "workday", "higher", "oracle_hcm", "google_careers"):
+                if company["source"] in ("greenhouse", "ashby", "eightfold", "workday", "higher", "oracle_hcm", "google_careers", "balyasny"):
                     job["company"] = company["name"]
                 title_key = f"{job.get('title', '').lower()}|{job.get('company', '').lower()}"
                 current_source = company["source"]

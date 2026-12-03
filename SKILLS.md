@@ -38,6 +38,7 @@ Tests use `unittest.mock` to avoid real network calls — safe to run locally at
 | `sources/ashby.py` | `tests/test_ashby.py` | Ashby ATS API fetch, title filtering, seen-URL skip, required fields |
 | `sources/eightfold.py` | `tests/test_eightfold.py` | Eightfold pagination, title filtering, HTML stripping, content truncation |
 | `sources/google_careers.py` | `tests/test_google_careers.py` | Google Careers embedded-data extraction, pagination, location/title filtering, seen-URL skip, HTTP error |
+| `sources/balyasny.py` | `tests/test_balyasny.py` | Aura Apex guest calls (list + per-role description), multi-location matching, title filtering, seen-URL skip with no description call, HTTP / Aura-error / non-JSON failures, "Posted N Days Ago" → date, detail-URL building |
 | `sources/file_mode.py` | `tests/test_file_mode.py` | Google Doc URL export, URL dispatch by content-type, local file loading, directory scan, error skipping |
 
 ### Adding a new source

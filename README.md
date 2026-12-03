@@ -87,6 +87,10 @@ In `config.py`, add to the `COMPANIES` list:
 {"name": "Millennium", "source": "eightfold", "domain": "mlp.com",
  "local_allowlist": TITLE_TERMS, "local_blocklist": TITLE_BLOCKLIST}
 
+# Balyasny (its own Salesforce careers site — no board/tenant params):
+{"name": "Balyasny", "source": "balyasny",
+ "local_allowlist": TITLE_TERMS, "local_blocklist": TITLE_BLOCKLIST}
+
 # Workday (wd1 subdomain — default):
 {"name": "BlackRock", "source": "workday", "tenant": "blackrock", "board": "BlackRock_Professional",
  "local_allowlist": TITLE_TERMS, "local_blocklist": TITLE_BLOCKLIST}
@@ -170,6 +174,7 @@ role-fit-radar/
 │   ├── higher.py                # Goldman Sachs (higher.gs.com) GraphQL fetcher
 │   ├── oracle_hcm.py            # Oracle HCM Cloud career site fetcher
 │   ├── google_careers.py        # Google Careers (DeepMind etc.) page-embedded data fetcher
+│   ├── balyasny.py              # Balyasny careers site (Salesforce Aura Apex) fetcher
 │   ├── filters.py               # Shared title-relevance logic
 │   ├── file_mode.py             # File/URL loader for --file mode
 │   └── scraper.py               # Playwright scraper stub (future)
@@ -187,6 +192,7 @@ role-fit-radar/
 │   ├── test_higher.py
 │   ├── test_oracle_hcm.py
 │   ├── test_google_careers.py
+│   ├── test_balyasny.py
 │   ├── test_main_dedup.py
 │   ├── test_main_source_issues.py
 │   ├── test_sheets.py

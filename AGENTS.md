@@ -24,6 +24,7 @@ Whenever you modify any file under `sources/` or `gmail.py`, run the relevant te
 | `sources/tes.py` | `uv run pytest tests/test_tes.py -v` |
 | `sources/wfh_hub.py` | `uv run pytest tests/test_wfh_hub.py -v` |
 | `sources/google_careers.py` | `uv run pytest tests/test_google_careers.py -v` |
+| `sources/balyasny.py` | `uv run pytest tests/test_balyasny.py -v` |
 | `sources/filters.py` | `uv run pytest tests/test_filters.py -v` |
 | `sources/file_mode.py` | `uv run pytest tests/test_file_mode.py -v` |
 | `gmail.py` | `uv run pytest tests/test_gmail.py -v` |
